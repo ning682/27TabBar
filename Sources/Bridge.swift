@@ -23,7 +23,7 @@ private struct TabData: Equatable {
     let enabled: Bool
 
     @MainActor init(_ item: UITabBarItem, _ control: UIView, selected: Bool, previous: TabData?) {
-        identity = ObjectIdentifier(control)
+        identity = ObjectIdentifier(item)
         // Keep only metadata from this exact item if UIKit is rebuilding its button.
         let native = NGTabPresentation.title(item.title) ?? NGTabPresentation.title(NGSystemTabButtonTitle(control, item.badgeValue))
         title = native ?? previous?.title ?? NGTabPresentation.shortLabel(item.accessibilityLabel)
@@ -219,7 +219,7 @@ private struct TabData: Equatable {
         guard let bar = native, !activationPending, let items = bar.items, items.indices.contains(index),
               data.indices.contains(index),
               let buttons = NGSystemTabControls(bar, items.count), buttons.indices.contains(index),
-              ObjectIdentifier(buttons[index]) == data[index].identity else { return nil }
+              ObjectIdentifier(items[index]) == data[index].identity else { return nil }
         activationPending = true
         defer {
             DispatchQueue.main.async { [weak self] in
@@ -319,7 +319,8 @@ private struct TabData: Equatable {
         let tabs = items.indices.map { i in
             let item = items[i]
             return TabData(item, buttons[i], selected: i == index,
-                           previous: oldData.first { $0.identity == ObjectIdentifier(buttons[i]) })
+                           previous: oldData.first { $0.identity == ObjectIdentifier(item) }
+                               ?? (oldData.indices.contains(i) ? oldData[i] : nil))
         }
         guard tabs.allSatisfy({ $0.title != nil || $0.icon != nil || $0.selectedIcon != nil }) else {
             NGSystemTabNote("tab-content-update-deferred", bar); return
