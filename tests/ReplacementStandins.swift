@@ -8,7 +8,7 @@ class CALayer: NSObject {
     var mask: CALayer?
     var frame = CGRect.zero
     var backgroundColor: NSObject?
-    var opacity: CGFloat = 1
+    var opacity: Float = 1
     func presentation() -> CALayer? { self }
 }
 extension UIColor { var cgColor: NSObject { self } }
