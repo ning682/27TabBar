@@ -48,6 +48,11 @@ private struct TabData: Equatable {
     }
 }
 
+@MainActor private final class SystemTabsPresentationTicker: NSObject {
+    weak var state: SystemTabsState?
+    @objc func step() { state?.syncPresentation() }
+}
+
 @MainActor private final class SystemTabsState {
     weak var native: UITabBar?
     let glass = TheseusTabBar(frame: .zero)
@@ -61,8 +66,8 @@ private struct TabData: Equatable {
     private var metalPresented = false
     private var generation: UInt64 = 0
     private var presentationLink: CADisplayLink?
+    private var presentationTicker: SystemTabsPresentationTicker?
     private var lastSyncFrame: CGRect = .null
-    private var lastSyncAlpha: CGFloat = -1
 
     init(_ bar: UITabBar) {
         native = bar
@@ -83,20 +88,23 @@ private struct TabData: Equatable {
     /// bar glued to the real bar instead of hanging behind or flashing into view.
     private func startPresentationTracking() {
         guard presentationLink == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(syncPresentation))
+        let ticker = SystemTabsPresentationTicker()
+        ticker.state = self
+        let link = CADisplayLink(target: ticker, selector: Selector("step"))
         link.preferredFramesPerSecond = 60
         link.add(to: .main, forMode: .common)
+        presentationTicker = ticker
         presentationLink = link
     }
 
     private func stopPresentationTracking() {
         presentationLink?.invalidate()
         presentationLink = nil
+        presentationTicker = nil
         lastSyncFrame = .null
-        lastSyncAlpha = -1
     }
 
-    @objc private func syncPresentation() {
+    fileprivate func syncPresentation() {
         guard let bar = native, let parent = bar.superview, glass.superview === parent,
               let win = bar.window else {
             stopPresentationTracking()

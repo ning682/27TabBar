@@ -8,8 +8,16 @@ class CALayer: NSObject {
     var mask: CALayer?
     var frame = CGRect.zero
     var backgroundColor: NSObject?
+    var opacity: CGFloat = 1
+    func presentation() -> CALayer? { self }
 }
 extension UIColor { var cgColor: NSObject { self } }
+final class CADisplayLink {
+    var preferredFramesPerSecond = 60
+    init(target: Any, selector: Selector) {}
+    func add(to: RunLoop, forMode: RunLoop.Mode) {}
+    func invalidate() {}
+}
 enum CATransaction {
     static func begin() {}
     static func commit() {}
