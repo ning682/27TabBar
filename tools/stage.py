@@ -31,7 +31,6 @@ def replace(text, old, new, count=1):
 def tabbar(s):
     s = replace(s, '    public var selectedIndex: Int = 0 {', '''    weak var ngExcludedBar: UIView?
     var ngActivateNative: ((Int) -> Int?)?
-    var ngInputTrace: ((String) -> Void)?
     var ngUseHostPosition = false {
         didSet {
             backgroundGlassView.ngOpaqueBackdrop = ngUseHostPosition
@@ -53,16 +52,6 @@ def tabbar(s):
     var ngHostIsInteracting: Bool { isDragging || isCollapsingLens }
 
     private var ngRefreshingItems = false
-
-    func ngRefreshEnabledStates(_ enabled: [Bool]) {
-        guard enabled.count == items.count,
-              items.indices.contains(where: { items[$0].ngEnabled != enabled[$0] }) else { return }
-        var refreshed = items
-        for index in refreshed.indices { refreshed[index].ngEnabled = enabled[index] }
-        ngRefreshingItems = true
-        items = refreshed
-        ngRefreshingItems = false
-    }
 
     func ngRefreshItems(_ refreshed: [TheseusTabBarItem], changed: [Int]) {
         guard itemViews.count == refreshed.count else { items = refreshed; return }
@@ -516,26 +505,7 @@ def motion_policy(s):
     s = replace(s, '            ngTap.isEnabled = ngUseHostPosition', '''            ngTap.isEnabled = ngUseHostPosition
             ngPressGesture?.minimumPressDuration = ngUseHostPosition ? 0.15 : 0
             ngPressGesture?.allowableMovement = ngUseHostPosition ? 10 : .greatestFiniteMagnitude''')
-    s = replace(s, '''    @_spi(Scripting) public func scriptedTouchBegan(at location: CGPoint) {
-        liftsBar = true
-        beginInteraction(at: convert(location, to: contentView), rawX: location.x)
-    }''', '''    @_spi(Scripting) public func scriptedTouchBegan(at location: CGPoint) {
-        ngInputTrace?("begin-check items=\\(items.count) slots=\\(slotFrames.count) selected=\\(selectedIndex) enabled=\\(items.map { $0.ngEnabled ? \"1\" : \"0\" }.joined()) callback=\\(ngActivateNative != nil) dragging=\\(isDragging)")
-        liftsBar = true
-        beginInteraction(at: convert(location, to: contentView), rawX: location.x)
-        ngInputTrace?(isDragging ? "begin-accepted" : "begin-rejected")
-    }''')
-    s = replace(s, '''    @_spi(Scripting) public func scriptedTouchEnded(at location: CGPoint) {
-        finishInteraction(rawX: location.x)
-    }''', '''    @_spi(Scripting) public func scriptedTouchEnded(at location: CGPoint) {
-        ngInputTrace?("end-check dragging=\\(isDragging) items=\\(items.count) slots=\\(slotFrames.count)")
-        finishInteraction(rawX: location.x)
-    }''')
-    s = replace(s, '    @objc private func handlePress(_ gesture: TouchTimestampingPressGestureRecognizer) {', '''    @_spi(Scripting) public func scriptedTouchCancelled() {
-        if isDragging { endDragImmediately() }
-    }
-
-    @objc private func handlePress(_ gesture: TouchTimestampingPressGestureRecognizer) {
+    s = replace(s, '    @objc private func handlePress(_ gesture: TouchTimestampingPressGestureRecognizer) {', '''    @objc private func handlePress(_ gesture: TouchTimestampingPressGestureRecognizer) {
         if ngUseHostPosition && !ngAcceptGesture(gesture) { return }''')
     s = replace(s, '    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {', '''    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         if ngUseHostPosition && !ngAcceptGesture(gesture) { return }''')
