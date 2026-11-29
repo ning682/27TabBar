@@ -28,6 +28,13 @@ private enum TestFailure: Error { case check(String) }
             guard let window, let owner = window.rootViewController as? NewMainTabBarViewController,
                   let bar = owner.tabBarView else { throw TestFailure.check("fixture missing") }
             window.layoutIfNeeded()
+            // Device .37 reported 0000 for models while taps reached the host.
+            // Native action eligibility is the actual item view, not either model.
+            for index in 0..<4 {
+                bar.tabItems[index].isEnabled = false
+                bar.items[index].isEnabled = false
+                bar.itemViews[index].isEnabled = true
+            }
             WeChatTabsBridge.update(bar)
             let host = window.subviews.first { $0.subviews.contains { $0 is TheseusTabBar } }
             guard let host, let glass = host.subviews.compactMap({ $0 as? TheseusTabBar }).first else {
@@ -37,6 +44,7 @@ private enum TestFailure: Error { case check(String) }
             let productionTrace = glass.ngInputTrace
             glass.ngInputTrace = { text in inputTrace.append(text); productionTrace?(text) }
             try check(glass.items.count == 4, "production items missing")
+            try check(glass.items.allSatisfy { $0.ngEnabled }, "disabled compatibility models vetoed enabled native controls")
             try check(host.superview === window, "host not in native UIWindow")
             let points = (0..<4).map { index in glass.convert(CGPoint(x: glass.bounds.width * (CGFloat(index) + 0.5) / 4, y: glass.bounds.midY), to: window) }
             for point in points { try check(window.hitTest(point, with: nil) === host, "UIKit did not hit input host") }
@@ -64,18 +72,19 @@ private enum TestFailure: Error { case check(String) }
                 try check(bar.calls == before + 1, "drag did not enter native action exactly once")
                 try check(bar.selectedIndex == UInt(target) && glass.selectedIndex == target, "drag readback mismatch")
             }
-            bar.tabItems[2].isEnabled = false
-            bar.items[2].isEnabled = true
             WeChatTabsBridge.update(bar)
-            try check(glass.items[2].ngEnabled, "compatibility enabled ignored")
+            try check(glass.items[2].ngEnabled, "disabled models suppressed enabled native control")
             await touch(2, 2)
-            try check(bar.selectedIndex == 2 && glass.selectedIndex == 2, "enabled compatibility item could not select")
-            bar.items[0].isEnabled = false
+            try check(bar.selectedIndex == 2 && glass.selectedIndex == 2, "enabled native control could not select")
+            bar.items[0].isEnabled = true
+            bar.tabItems[0].isEnabled = true
+            bar.itemViews[0].isEnabled = false
             WeChatTabsBridge.update(bar)
+            try check(!glass.items[0].ngEnabled, "native control disabled ignored")
             let beforeDisabled = bar.calls
             await touch(0, 0)
-            try check(bar.calls == beforeDisabled && bar.selectedIndex == 2, "disabled item submitted")
-            bar.items[0].isEnabled = true
+            try check(bar.calls == beforeDisabled && bar.selectedIndex == 2, "disabled control submitted")
+            bar.itemViews[0].isEnabled = true
             WeChatTabsBridge.update(bar)
             bar.rejectSelection = true
             await touch(3, 3)

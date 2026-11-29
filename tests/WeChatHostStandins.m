@@ -147,7 +147,8 @@ int main(void) { @autoreleasepool {
     CHECK(bar.calls==5);
     bar.itemSelectionHandler=^(NSUInteger i){(void)i;};
     CHECK(NGWeChatActivateTab(bar,1)==3); // native callback may reject selection
-    ((WCTabBarItem *)items[1]).enabled=NO;CHECK(NGWeChatActivateTab(bar,1)==-1);
+    ((WCTabBarItem *)items[1]).enabled=NO;CHECK(NGWeChatCopyTabs(bar).entries[1].enabled && NGWeChatActivateTab(bar,1)==3);
+    ((UIControl *)views[1]).enabled=NO;CHECK(!NGWeChatCopyTabs(bar).entries[1].enabled && NGWeChatActivateTab(bar,1)==-1);((UIControl *)views[1]).enabled=YES;
     CHECK(NGWeChatActivateTab(bar,-1)==-1 && NGWeChatActivateTab(bar,4)==-1);
     ((WCTabBarItemView *)views[0]).tag=9;CHECK(NGWeChatCopyTabs(bar)==nil);((WCTabBarItemView *)views[0]).tag=0;
     ((WCTabBarItem *)items[0]).badgeValue=@"12"; ((WCTabBarItem *)items[2]).showsRedDot=YES;
@@ -166,16 +167,18 @@ int main(void) { @autoreleasepool {
     for (NSInteger i=0;i<4;i++) [compatibility addObject:[WCTabBarItem new]];
     bar.items=compatibility;
     ((WCTabBarItem *)items[1]).enabled=NO;
-    CHECK(NGWeChatCopyTabs(bar).entries[1].enabled); // compatibility items are authoritative
+    CHECK(NGWeChatCopyTabs(bar).entries[1].enabled); // live native control is authoritative
     ((UIControl *)views[1]).enabled=NO;
-    CHECK(NGWeChatCopyTabs(bar).entries[1].enabled); // native callback handles live control enabled
+    CHECK(!NGWeChatCopyTabs(bar).entries[1].enabled);
     bar.itemSelectionHandler=^(NSUInteger i){ weakBar.selectedIndex=i; };
-    CHECK(NGWeChatActivateTab(bar,1)==3); // original action rejects the disabled control
+    CHECK(NGWeChatActivateTab(bar,1)==-1); // disabled native control must not submit
     ((UIControl *)views[1]).enabled=YES;
     CHECK(NGWeChatActivateTab(bar,1)==1);
-    ((WCTabBarItem *)compatibility[1]).enabled=NO;
+    for (NSInteger i=0;i<4;i++) { ((WCTabBarItem *)compatibility[i]).enabled=NO; ((WCTabBarItem *)items[i]).enabled=NO; }
+    for (NSInteger i=0;i<4;i++) { CHECK(NGWeChatCopyTabs(bar).entries[i].enabled); CHECK(NGWeChatActivateTab(bar,i)==i); }
+    ((UIControl *)views[1]).enabled=NO;
     CHECK(!NGWeChatCopyTabs(bar).entries[1].enabled && NGWeChatActivateTab(bar,1)==-1);
-    ((WCTabBarItem *)compatibility[1]).enabled=YES;
+    ((UIControl *)views[1]).enabled=YES;
     NSArray *originalSubviews=((UIView *)views[1]).subviews; ((UIView *)views[1]).subviews=[NSMutableArray array];
     UIImage *normal=((WCTabBarItem *)items[1]).image, *selected=((WCTabBarItem *)items[1]).selectedImage;
     ((WCTabBarItem *)items[1]).image=nil; ((WCTabBarItem *)items[1]).selectedImage=nil;
@@ -183,7 +186,7 @@ int main(void) { @autoreleasepool {
     CHECK(NGWeChatActivateTab(bar,2)==2); // rendering metadata cannot suppress a valid native action
     ((WCTabBarItem *)items[1]).image=normal; ((WCTabBarItem *)items[1]).selectedImage=selected;
     ((UIView *)views[1]).subviews=[originalSubviews mutableCopy];
-    bar.items=@[compatibility[0]];CHECK(NGWeChatCopyTabs(bar)==nil && NGWeChatActivateTab(bar,1)==-1);
+    bar.items=@[compatibility[0]];CHECK(NGWeChatCopyTabs(bar)==nil && NGWeChatActivateTab(bar,1)==1); // compatibility render metadata cannot veto native action
     bar.items=compatibility;
     NGWCInstallClasses();IMP first=NGWCSlots[1].layout;NGWCInstallClasses();CHECK(first==NGWCSlots[1].layout && first!=(IMP)NGWCLayout);
     ngTestOverlay=YES;bar.hidden=NO;NGSystemTabCaptureBegin();bar.hidden=YES;CHECK(!bar.hidden);NGSystemTabCaptureEnd();bar.hidden=YES;CHECK(bar.hidden);

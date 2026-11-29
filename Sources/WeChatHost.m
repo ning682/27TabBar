@@ -123,7 +123,8 @@ NGWeChatTabSnapshot *NGWeChatCopyTabs(UIView *bar) {
     if (modern && !NGWCObject(bar, "itemSelectionHandler")) return nil;
     NSArray *models = NGWCArray(NGWCObject(bar, modern ? "tabItems" : "items"));
     if (models.count != 4) return nil;
-    // Match the reference adapter: compatibility items own the exposed UI state.
+    // Compatibility items provide image fallbacks, not modern action eligibility.
+    // WeChat's onItemViewTouchUpInside: checks the live UIControl.isEnabled.
     NSArray *compatibility = modern ? NGWCArray(NGWCObject(bar, "items")) : nil;
     if (compatibility && compatibility.count != models.count) return nil;
     NSInteger selected = modern ? NGWCIndex(bar, "selectedIndex", -1) : -1;
@@ -158,7 +159,8 @@ NGWeChatTabSnapshot *NGWeChatCopyTabs(UIView *bar) {
         item.redDot = NGWCBool(nativeModel, "showsRedDot", NGWCBool(model, "showsRedDot", NO)) ||
             (!modern && [badge isKindOfClass:UIView.class] && !badge.hidden && !item.badge.length && unread == 0);
         BOOL modelEnabled = NGWCBool(compatibilityItem, "isEnabled", NGWCBool(compatibilityItem, "enabled", YES));
-        item.enabled = modern ? modelEnabled : (modelEnabled && NGWCBool(view, "isEnabled", YES));
+        item.enabled = modern ? ((UIControl *)view).enabled
+                              : (modelEnabled && NGWCBool(view, "isEnabled", YES));
         item.label = NGWCString(NGWCObject(model, "accessibilityLabel")) ?: view.accessibilityLabel;
         item.selectedColor = NGWCColor(NGWCObject(model, "selectedTitleColor")) ?: NGWCColor(NGWCObject(legacy, "selectedTitleColor"));
         item.normalColor = NGWCColor(NGWCObject(model, "titleColor")) ?: NGWCColor(NGWCObject(model, "normalTitleColor"));
@@ -171,6 +173,22 @@ NGWeChatTabSnapshot *NGWeChatCopyTabs(UIView *bar) {
     snapshot.entries = entries;
     snapshot.selectedIndex = selected;
     return snapshot;
+}
+
+NSString *NGWeChatInputState(UIView *bar) {
+    if (!NSThread.isMainThread || !bar.window) return @"unavailable";
+    BOOL modern = NGWCIsClass(bar, "WCTabBarView");
+    NSArray *models = NGWCArray(NGWCObject(bar, modern ? "tabItems" : "items"));
+    NSArray *compatibility = modern ? NGWCArray(NGWCObject(bar, "items")) : models;
+    if (models.count != 4) return @"item-count-mismatch";
+    NSMutableString *controls = [NSMutableString string], *modelBits = [NSMutableString string], *compatibilityBits = [NSMutableString string];
+    for (NSInteger i = 0; i < 4; i++) {
+        id view = NGWCItemView(bar, i);
+        [controls appendString:NGWCBool(view, "isEnabled", YES) ? @"1" : @"0"];
+        [modelBits appendString:NGWCBool(models[(NSUInteger)i], "isEnabled", YES) ? @"1" : @"0"];
+        [compatibilityBits appendString:compatibility.count == 4 ? (NGWCBool(compatibility[(NSUInteger)i], "isEnabled", YES) ? @"1" : @"0") : @"?"];
+    }
+    return [NSString stringWithFormat:@"native-controls=%@ models=%@ compatibility=%@", controls, modelBits, compatibilityBits];
 }
 
 static NSString *NGWCActivationStatus = @"not-requested";
@@ -186,15 +204,13 @@ NSInteger NGWeChatActivateTab(UIView *bar, NSInteger index) {
         NGWCActivationStatus = @"owner-mismatch";
         if (!NGWCOwner(bar, YES)) return -1;
         NSArray *nativeItems = NGWCArray(NGWCObject(bar, "tabItems"));
-        NSArray *compatibility = NGWCArray(NGWCObject(bar, "items"));
         NGWCActivationStatus = @"item-count-mismatch";
-        if (nativeItems.count != 4 || (compatibility && compatibility.count != 4)) return -1;
-        id item = (compatibility ?: nativeItems)[(NSUInteger)index];
-        NGWCActivationStatus = @"compatibility-item-disabled";
-        if (!NGWCBool(item, "isEnabled", NGWCBool(item, "enabled", YES))) return -1;
+        if (nativeItems.count != 4) return -1;
         id control = NGWCItemView(bar, index);
         NGWCActivationStatus = @"native-control-missing";
         if (![control isKindOfClass:UIControl.class]) return -1;
+        NGWCActivationStatus = @"native-control-disabled";
+        if (!((UIControl *)control).enabled) return -1;
         SEL sel = sel_registerName("onItemViewTouchUpInside:");
         Method method = NGWCMethod(bar, sel, 3, 'v');
         char arg[32] = {0};
