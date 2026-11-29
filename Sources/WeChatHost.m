@@ -3,6 +3,7 @@
 #import <objc/message.h>
 #import <dispatch/dispatch.h>
 #import <string.h>
+#import <unistd.h>
 
 @interface NGWeChatTabsBridge : NSObject
 + (void)update:(UIView *)bar;
@@ -16,7 +17,11 @@
 
 BOOL NGIsWeChatProcess(void) {
     NSString *bid = NSBundle.mainBundle.bundleIdentifier;
-    return [bid hasPrefix:@"com.tencent.xin"];
+    if ([bid hasPrefix:@"com.tencent.xin"]) return YES;
+    NSString *name = NSProcessInfo.processInfo.processName.lowercaseString;
+    if ([name containsString:@"wechat"]) return YES;
+    NSString *exe = NSBundle.mainBundle.executablePath;
+    return [exe containsString:@"/WeChat.app/"];
 }
 
 static BOOL NGWCIsClass(id obj, const char *name) {
@@ -166,7 +171,7 @@ void NGWeChatNote(NSString *message) {
     if (!NSThread.isMainThread || !message.length) return;
     if (!counts) counts = [NSMutableDictionary dictionary];
     NSInteger count = [counts[message] integerValue]; if (count >= 8) return; counts[message] = @(count + 1);
-    NSString *line = [NSString stringWithFormat:@"0.2.31 %@\n", message];
+    NSString *line = [NSString stringWithFormat:@"0.2.32 %@\n", message];
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/27TabBar-WeChat.log"];
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
@@ -226,13 +231,32 @@ static BOOL NGWCHookClass(const char *name) {
 }
 static NSUInteger NGWCRetry;
 static BOOL NGWCRetryScheduled;
+static BOOL NGWCObserved;
 static void NGWCAttemptInstall(void) {
-    if (!NSThread.isMainThread || !NGIsWeChatProcess()) return;
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ NGWCAttemptInstall(); });
+        return;
+    }
+    if (!NGIsWeChatProcess()) return;
     BOOL viewReady = NGWCHookClass("WCTabBarView");
     BOOL controllerReady = NGWCHookClass("WCTabBarController");
-    if ((!viewReady || !controllerReady) && NGWCRetry < 11 && !NGWCRetryScheduled) {
+    NGWeChatNote([NSString stringWithFormat:@"install-attempt=%lu view=%d controller=%d", (unsigned long)NGWCRetry, viewReady, controllerReady]);
+    if ((!viewReady || !controllerReady) && NGWCRetry < 30 && !NGWCRetryScheduled) {
         NGWCRetryScheduled = YES; NGWCRetry++;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ NGWCRetryScheduled=NO; NGWCAttemptInstall(); });
     }
 }
-void NGWeChatInstallHooks(void) { NGWCAttemptInstall(); }
+void NGWeChatInstallHooks(void) {
+    NGWeChatNote([NSString stringWithFormat:@"loaded pid=%d bid=%@ name=%@", getpid(), NSBundle.mainBundle.bundleIdentifier ?: @"nil", NSProcessInfo.processInfo.processName]);
+    if (!NGWCObserved) {
+        NGWCObserved = YES;
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            (void)note; NGWCRetry = 0; NGWCAttemptInstall();
+        }];
+        [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            (void)note; NGWCAttemptInstall();
+        }];
+    }
+    NGWCAttemptInstall();
+}
