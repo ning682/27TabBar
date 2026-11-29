@@ -31,6 +31,7 @@ def replace(text, old, new, count=1):
 def tabbar(s):
     s = replace(s, '    public var selectedIndex: Int = 0 {', '''    weak var ngExcludedBar: UIView?
     var ngActivateNative: ((Int) -> Int?)?
+    var ngInputTrace: ((String) -> Void)?
     var ngUseHostPosition = false {
         didSet {
             backgroundGlassView.ngOpaqueBackdrop = ngUseHostPosition
@@ -519,6 +520,30 @@ def motion_policy(s):
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer,''')
     s = replace(s, '        gestureRecognizer.view === self && otherGestureRecognizer.view === self',
                 '        !ngUseHostPosition && gestureRecognizer.view === self && otherGestureRecognizer.view === self')
+    s = replace(s, '''    @_spi(Scripting) public func scriptedTouchBegan(at location: CGPoint) {
+        liftsBar = true
+        beginInteraction(at: convert(location, to: contentView), rawX: location.x)
+    }''', '''    @_spi(Scripting) public func scriptedTouchBegan(at location: CGPoint) {
+        ngInputTrace?("begin-check items=\\(items.count) slots=\\(slotFrames.count) selected=\\(selectedIndex) enabled=\\(items.map { $0.ngEnabled ? \\\"1\\\" : \\\"0\\\" }.joined()) callback=\\(ngActivateNative != nil)")
+        if ngUseHostPosition {
+            let index = findClosestItemIndex(to: convert(location, to: contentView))
+            guard items.indices.contains(index), items[index].ngEnabled else { ngInputTrace?("begin-rejected-disabled"); return }
+        }
+        liftsBar = true
+        beginInteraction(at: convert(location, to: contentView), rawX: location.x)
+        ngInputTrace?(isDragging ? "begin-accepted" : "begin-rejected")
+    }''')
+    s = replace(s, '''    @_spi(Scripting) public func scriptedTouchEnded(at location: CGPoint) {
+        finishInteraction(rawX: location.x)
+    }''', '''    @_spi(Scripting) public func scriptedTouchEnded(at location: CGPoint) {
+        ngInputTrace?("end-check dragging=\\(isDragging) items=\\(items.count) slots=\\(slotFrames.count)")
+        finishInteraction(rawX: location.x)
+    }
+
+    @_spi(Scripting) public func scriptedTouchCancelled() {
+        ngInputTrace?("touch-cancelled dragging=\\(isDragging)")
+        if isDragging { endDragImmediately() }
+    }''')
     s = replace(s, '        layoutItemViews()\n        updateSelectionViewFrame(animated: false)', '''        layoutItemViews()
         // A native relayout cannot reset a pill currently mapped onto the lens.
         if !ngUseHostPosition || (!isDragging && !isCollapsingLens && lensMorphAnimator?.isRunning != true) {

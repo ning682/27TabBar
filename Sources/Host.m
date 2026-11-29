@@ -242,7 +242,13 @@ __attribute__((constructor)) static void NGStart(void) {
     NSBundle *main = NSBundle.mainBundle;
     NSString *identifier = main.bundleIdentifier;
     if (![main.bundlePath.pathExtension isEqualToString:@"app"] || !identifier.length ||
-        [identifier hasPrefix:@"com.tencent.xin"] || [identifier isEqualToString:@"com.apple.springboard"]) return;
+        [identifier isEqualToString:@"com.apple.springboard"]) return;
+    if (NGIsWeChatProcess()) {
+        if (NSThread.isMainThread) NGWeChatInstallHooks();
+        else dispatch_async(dispatch_get_main_queue(), ^{ NGWeChatInstallHooks(); });
+        return;
+    }
+    if ([identifier hasPrefix:@"com.tencent.xin"]) return;
     if (NSThread.isMainThread) NGInstallAll();
     else dispatch_async(dispatch_get_main_queue(), ^{ NGInstallAll(); });
 }

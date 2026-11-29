@@ -16,6 +16,16 @@
 - 背景取同一窗口的 UIKit 图层，在内存中渲染，不写屏幕截图、不联网。不保证 WebKit/视频/其他跨进程合成内容能出现在折射里。没有完成真机覆盖测试。
 - 上游 Swift/Metal 及许可原样保存于 `Vendor/Theseus`，锁定 `71ca1c127a4e7fe3387361f160c4890dbd427f66`。构建时以 `tools/stage.py` 生成适配副本；shader 不改。
 
+## 微信适配（0.2.31）
+
+依据用户提供的新头文件（`WeChat_headers_2026-10-07_18-29-45`）：
+
+- `NewMainTabBarViewController : WCTabBarController`，底栏为 `WCTabBarView`（不是 `UITabBar`），项为 `WCTabBarItemView : UIControl`，业务模型为 `WCTabBarItem`。
+- 玻璃底栏从 `WCTabBarView.tabItems` / `itemViewAtIndex:` 取图文字角标与启用态；点击、拖动松手后调用控制器 `handleUserSelectionAtIndex:`，由微信自己的 `compatibilityShouldSelectViewController:atIndex:`、`didSelect` 与 `selectedIndex` 完成切页。不直接改 `selectedIndex`，不强制启用原生按钮。
+- 触摸由窗口级透明宿主转发到 Theseus 的按压/拖动/透镜方法；取消触摸不提交。原底栏仅作视觉遮罩，识别失败或数据不完整时保留微信原生底栏。
+- 诊断日志：微信数据容器 `Library/Caches/27TabBar-WeChat.log`（限频），记录 `route=controller models=... native-controls=...` 与 `theseus-begin-*`。
+- 该适配为静态接口核对与源码回归；模拟器/真机行为未在本机构建验证。
+
 ## 构建
 
 需要完整 Xcode 和 iPhoneOS Metal 工具链。在 macOS 上运行：
