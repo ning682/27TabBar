@@ -60,6 +60,9 @@ private struct TabData: Equatable {
     private(set) var isPresented = false
     private var metalPresented = false
     private var generation: UInt64 = 0
+    private var presentationLink: CADisplayLink?
+    private var lastSyncFrame: CGRect = .null
+    private var lastSyncAlpha: CGFloat = -1
 
     init(_ bar: UITabBar) {
         native = bar
@@ -70,7 +73,55 @@ private struct TabData: Equatable {
         glass.ngActivateNative = { [weak self] index in self?.activate(index) }
     }
 
-    deinit { timer?.invalidate() }
+    deinit {
+        timer?.invalidate()
+        presentationLink?.invalidate()
+    }
+
+    /// UIKit animates pushes and pops on the bar's presentation layer while the
+    /// model frame is already final. Following it per frame keeps the replacement
+    /// bar glued to the real bar instead of hanging behind or flashing into view.
+    private func startPresentationTracking() {
+        guard presentationLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(syncPresentation))
+        link.preferredFramesPerSecond = 60
+        link.add(to: .main, forMode: .common)
+        presentationLink = link
+    }
+
+    private func stopPresentationTracking() {
+        presentationLink?.invalidate()
+        presentationLink = nil
+        lastSyncFrame = .null
+        lastSyncAlpha = -1
+    }
+
+    @objc private func syncPresentation() {
+        guard let bar = native, let parent = bar.superview, glass.superview === parent,
+              let win = bar.window else {
+            stopPresentationTracking()
+            glass.isHidden = true
+            return
+        }
+        let model = bar.layer
+        let presentation = model.presentation()
+        let origin = presentation?.frame.origin ?? model.frame.origin
+        let opacity = CGFloat(presentation?.opacity ?? model.opacity)
+        let target = glass.ngHostFrame.offsetBy(dx: origin.x - model.frame.minX,
+                                                dy: origin.y - model.frame.minY)
+        let targetInWindow = parent.convert(target, to: win)
+        let hidden = bar.isHidden || bar.isCustomizing || opacity <= 0.005 || !win.bounds.intersects(targetInWindow)
+        if glass.isHidden != hidden { glass.isHidden = hidden }
+        if !hidden {
+            if glass.alpha != opacity { glass.alpha = opacity }
+            if lastSyncFrame != target {
+                glass.frame = target
+                lastSyncFrame = target
+            }
+        }
+        if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
+        if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
+    }
 
     func attach(to bar: UITabBar, in parent: UIView, at frame: CGRect) {
         generation &+= 1
@@ -98,6 +149,7 @@ private struct TabData: Equatable {
             timer.tolerance = 0.02
             RunLoop.main.add(timer, forMode: .common)
         }
+        startPresentationTracking()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, self.generation == mount, !self.metalPresented else { return }
             NGSystemTabNote("replacement-using-own-material", self.native)
@@ -138,13 +190,16 @@ private struct TabData: Equatable {
         CATransaction.setDisableActions(true)
         nativeMask.frame = bar.bounds
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
-        glass.isHidden = bar.isHidden || bar.isCustomizing
-        glass.alpha = bar.alpha
+        let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? bar.alpha)
+        glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
+        glass.alpha = presentedAlpha
         CATransaction.commit()
         glass.isUserInteractionEnabled = !glass.isHidden && bar.isUserInteractionEnabled
+        if bar.window != nil { startPresentationTracking() } else { stopPresentationTracking() }
     }
 
     func suspend() {
+        stopPresentationTracking()
         glass.isHidden = true
         glass.isUserInteractionEnabled = false
     }
@@ -153,6 +208,7 @@ private struct TabData: Equatable {
         generation &+= 1
         timer?.invalidate()
         timer = nil
+        stopPresentationTracking()
         glass.ngGlassDidPresent = nil
         if let bar = native, bar.layer.mask === nativeMask {
             CATransaction.begin()

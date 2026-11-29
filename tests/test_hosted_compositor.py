@@ -55,6 +55,7 @@ final class SelectionAnimator {
 }
 struct Item { var ngEnabled = true }
 final class Harness {
+    func ngSetSnapshotCapture(_ enabled: Bool) {}
     let ngUseHostPosition = true
     var isDragging = false, isCollapsingLens = false, isCommittingDrag = false
     var isUserInteractionEnabled = true, isPillFading = false, flexSpreadStarted = false
