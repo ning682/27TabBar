@@ -524,7 +524,7 @@ def motion_policy(s):
         liftsBar = true
         beginInteraction(at: convert(location, to: contentView), rawX: location.x)
     }''', '''    @_spi(Scripting) public func scriptedTouchBegan(at location: CGPoint) {
-        ngInputTrace?("begin-check items=\\(items.count) slots=\\(slotFrames.count) selected=\\(selectedIndex) enabled=\\(items.map { $0.ngEnabled ? \\\"1\\\" : \\\"0\\\" }.joined()) callback=\\(ngActivateNative != nil)")
+        ngInputTrace?("begin-check items=\\(items.count) slots=\\(slotFrames.count) selected=\\(selectedIndex) enabled=\\(items.map { $0.ngEnabled ? \"1\" : \"0\" }.joined()) callback=\\(ngActivateNative != nil)")
         if ngUseHostPosition {
             let index = findClosestItemIndex(to: convert(location, to: contentView))
             guard items.indices.contains(index), items[index].ngEnabled else { ngInputTrace?("begin-rejected-disabled"); return }

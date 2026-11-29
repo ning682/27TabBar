@@ -85,7 +85,7 @@ private struct WeChatTabData: Equatable {
         glass.ngInputTrace={ message in NGWeChatNote("theseus-"+message) }
         glass.ngActivateNative={ [weak self] index in self?.activate(index) }
         for _ in 0..<4 {
-            let dot=UIView();dot.backgroundColor=.systemRed;dot.isUserInteractionEnabled=false
+            let dot=UIView();dot.backgroundColor = .systemRed;dot.isUserInteractionEnabled=false
             dot.isAccessibilityElement=false;dot.layer.cornerRadius=3;dot.isHidden=true
             glass.addSubview(dot);dots.append(dot)
         }
