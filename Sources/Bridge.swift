@@ -22,8 +22,8 @@ private struct TabData: Equatable {
     let badgeColor: UIColor?
     let enabled: Bool
 
-    @MainActor init(_ item: UITabBarItem, _ control: UIControl, selected: Bool, previous: TabData?) {
-        identity = ObjectIdentifier(item)
+    @MainActor init(_ item: UITabBarItem, _ control: UIView, selected: Bool, previous: TabData?) {
+        identity = ObjectIdentifier(control)
         // Keep only metadata from this exact item if UIKit is rebuilding its button.
         let native = NGTabPresentation.title(item.title) ?? NGTabPresentation.title(NGSystemTabButtonTitle(control, item.badgeValue))
         title = native ?? previous?.title ?? NGTabPresentation.shortLabel(item.accessibilityLabel)
@@ -35,7 +35,7 @@ private struct TabData: Equatable {
         accessibility = item.accessibilityLabel ?? control.accessibilityLabel
         badge = item.badgeValue
         badgeColor = item.badgeColor
-        enabled = item.isEnabled && control.isEnabled
+        enabled = item.isEnabled && NGSystemTabControlEnabled(control)
     }
 
     func makeItem() -> TheseusTabBarItem {
@@ -217,8 +217,9 @@ private struct TabData: Equatable {
 
     private func activate(_ index: Int) -> Int? {
         guard let bar = native, !activationPending, let items = bar.items, items.indices.contains(index),
-              data.indices.contains(index), ObjectIdentifier(items[index]) == data[index].identity,
-              let buttons = NGSystemTabControls(bar, items.count) else { return nil }
+              data.indices.contains(index),
+              let buttons = NGSystemTabControls(bar, items.count), buttons.indices.contains(index),
+              ObjectIdentifier(buttons[index]) == data[index].identity else { return nil }
         activationPending = true
         defer {
             DispatchQueue.main.async { [weak self] in
@@ -227,13 +228,13 @@ private struct TabData: Equatable {
                 SystemTabsBridge.update(bar)
             }
         }
-        guard items[index].isEnabled else { return nil }
-        guard NGActivateSystemTabControl(bar, buttons[index]) else {
+        guard items[index].isEnabled, NGSystemTabControlEnabled(buttons[index]) else { return nil }
+        guard NGActivateSystemTabControl(bar, buttons[index], index) else {
             NGSystemTabNote("native-action-rejected", bar)
             return nil
         }
-        guard let selected = bar.selectedItem else { return nil }
-        return data.firstIndex { $0.identity == ObjectIdentifier(selected) }
+        let selected = NGSystemTabSelectedIndex(bar, buttons)
+        return selected >= 0 ? selected : index
     }
 }
 
@@ -299,14 +300,18 @@ private struct TabData: Equatable {
         guard let frame = layoutFrame(for: bar, in: win, parent: parent) else {
             NGSystemTabNote("geometry-update-deferred", bar); return
         }
-        guard let items = bar.items, let selected = bar.selectedItem,
-              let index = items.firstIndex(where: { $0 === selected }) else {
-            NGSystemTabNote("selected-item-update-deferred", bar); return
-        }
-        guard let buttons = NGSystemTabControls(bar, items.count) else {
+        guard let items = bar.items, let buttons = NGSystemTabControls(bar, items.count) else {
             NGSystemTabNote("native-buttons-update-deferred", bar); return
         }
-        if !buttons[index].isSelected { NGSystemTabNote("native-selected-mismatch", bar) }
+        var index = NGSystemTabSelectedIndex(bar, buttons)
+        if index < 0 || index >= items.count, let selected = bar.selectedItem,
+           let found = items.firstIndex(where: { $0 === selected }) {
+            index = found
+        }
+        if index < 0 || index >= items.count {
+            NGSystemTabNote("selected-item-update-deferred", bar); return
+        }
+        if !NGSystemTabControlSelected(buttons[index]) { NGSystemTabNote("native-selected-mismatch", bar) }
         guard previous != nil || Bundle.hasTabMetalResources else {
             NGSystemTabNote("resources-unavailable", bar); return
         }
@@ -314,7 +319,7 @@ private struct TabData: Equatable {
         let tabs = items.indices.map { i in
             let item = items[i]
             return TabData(item, buttons[i], selected: i == index,
-                           previous: oldData.first { $0.identity == ObjectIdentifier(item) })
+                           previous: oldData.first { $0.identity == ObjectIdentifier(buttons[i]) })
         }
         guard tabs.allSatisfy({ $0.title != nil || $0.icon != nil || $0.selectedIcon != nil }) else {
             NGSystemTabNote("tab-content-update-deferred", bar); return

@@ -72,35 +72,18 @@ void NGSystemTabNote(NSString *reason, UITabBar *bar) {
     [fd closeFile];
 }
 
-NSArray<UIControl *> *NGSystemTabControls(UITabBar *bar, NSInteger expectedCount) {
-    if (expectedCount < 2 || expectedCount > 5 || !bar.window) return nil;
-    NSUInteger count = (NSUInteger)expectedCount;
-    Class button = NSClassFromString(@"UITabBarButton");
-    if (!button) return nil;
-    NSMutableArray<UIControl *> *controls = [NSMutableArray arrayWithCapacity:count];
-    NSMutableArray<UIView *> *queue = [bar.subviews mutableCopy];
-    for (NSUInteger index = 0; index < queue.count && index < 128; index++) {
-        UIView *view = queue[index];
-        if (view.hidden) continue;
-        if ([view isKindOfClass:button] && [view isKindOfClass:UIControl.class]) {
-            if (CGRectIsEmpty(view.bounds)) return nil;
-            [controls addObject:(UIControl *)view];
-        } else {
-            [queue addObjectsFromArray:view.subviews];
-        }
-        if (queue.count > 128 || controls.count > count) return nil;
-    }
+static NSArray<UIView *> *NGValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count) {
     if (controls.count != count) return nil;
-    [controls sortUsingComparator:^NSComparisonResult(UIControl *a, UIControl *b) {
-        CGFloat x = [a convertPoint:CGPointMake(CGRectGetMidX(a.bounds), CGRectGetMidY(a.bounds)) toView:bar].x;
-        CGFloat y = [b convertPoint:CGPointMake(CGRectGetMidX(b.bounds), CGRectGetMidY(b.bounds)) toView:bar].x;
-        return x < y ? NSOrderedAscending : (x > y ? NSOrderedDescending : NSOrderedSame);
+    [controls sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGFloat ax = [a convertPoint:CGPointMake(CGRectGetMidX(a.bounds), CGRectGetMidY(a.bounds)) toView:bar].x;
+        CGFloat bx = [b convertPoint:CGPointMake(CGRectGetMidX(b.bounds), CGRectGetMidY(b.bounds)) toView:bar].x;
+        return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
     }];
     if (bar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft) {
         controls = [[controls.reverseObjectEnumerator allObjects] mutableCopy];
     }
     CGFloat last = NAN;
-    for (UIControl *control in controls) {
+    for (UIView *control in controls) {
         CGRect frame = [control convertRect:control.bounds toView:bar];
         CGFloat center = CGRectGetMidX(frame);
         if (!isfinite(center) || frame.size.width < 20 || !CGRectContainsPoint(bar.bounds, CGPointMake(center, CGRectGetMidY(frame))) || (isfinite(last) && fabs(last-center) < 15)) return nil;
@@ -109,7 +92,59 @@ NSArray<UIControl *> *NGSystemTabControls(UITabBar *bar, NSInteger expectedCount
     return controls;
 }
 
-NSString *NGSystemTabButtonTitle(UIControl *control, NSString *badgeValue) {
+NSArray<UIView *> *NGSystemTabControls(UITabBar *bar, NSInteger expectedCount) {
+    if (expectedCount < 2 || expectedCount > 5 || !bar.window) return nil;
+    NSUInteger count = (NSUInteger)expectedCount;
+
+    // Custom bars (e.g. WeChat's MMTabBar) publish their item views directly and
+    // never create UITabBarButton.
+    SEL viewsSel = NSSelectorFromString(@"tabBarItemViews");
+    NSArray *provided = nil;
+    if ([bar respondsToSelector:viewsSel]) {
+        id value = ((id (*)(id, SEL))objc_msgSend)(bar, viewsSel);
+        if ([value isKindOfClass:NSArray.class]) provided = value;
+    }
+    SEL atSel = NSSelectorFromString(@"tabBarItemViewAtIndex:");
+    if (provided.count != count && [bar respondsToSelector:atSel]) {
+        NSMutableArray *built = [NSMutableArray arrayWithCapacity:count];
+        for (NSUInteger i = 0; i < count; i++) {
+            id view = ((id (*)(id, SEL, NSInteger))objc_msgSend)(bar, atSel, (NSInteger)i);
+            if (![view isKindOfClass:UIView.class]) { built = nil; break; }
+            [built addObject:view];
+        }
+        provided = built;
+    }
+    if (provided.count == count) {
+        NSMutableArray<UIView *> *custom = [NSMutableArray arrayWithCapacity:count];
+        for (UIView *view in provided) {
+            if (![view isKindOfClass:UIView.class] || view.hidden || CGRectIsEmpty(view.bounds)) { custom = nil; break; }
+            [custom addObject:view];
+        }
+        if (custom) {
+            NSArray<UIView *> *validated = NGValidatedControls(bar, custom, count);
+            if (validated) return validated;
+        }
+    }
+
+    Class button = NSClassFromString(@"UITabBarButton");
+    if (!button) return nil;
+    NSMutableArray<UIView *> *controls = [NSMutableArray arrayWithCapacity:count];
+    NSMutableArray<UIView *> *queue = [bar.subviews mutableCopy];
+    for (NSUInteger index = 0; index < queue.count && index < 128; index++) {
+        UIView *view = queue[index];
+        if (view.hidden) continue;
+        if ([view isKindOfClass:button] && [view isKindOfClass:UIControl.class]) {
+            if (CGRectIsEmpty(view.bounds)) return nil;
+            [controls addObject:view];
+        } else {
+            [queue addObjectsFromArray:view.subviews];
+        }
+        if (queue.count > 128 || controls.count > count) return nil;
+    }
+    return NGValidatedControls(bar, controls, count);
+}
+
+NSString *NGSystemTabButtonTitle(UIView *control, NSString *badgeValue) {
     // Do not use badge text or a full accessibility utterance as a visible title.
     NSMutableArray<UIView *> *queue = [control.subviews mutableCopy];
     NSString *title = nil;
@@ -130,7 +165,7 @@ NSString *NGSystemTabButtonTitle(UIControl *control, NSString *badgeValue) {
     return title;
 }
 
-UIImage *NGSystemTabButtonImage(UIControl *control) {
+UIImage *NGSystemTabButtonImage(UIView *control) {
     NSMutableArray<UIView *> *queue = [control.subviews mutableCopy];
     UIImage *hiddenImage = nil;
     for (NSUInteger i = 0; i < queue.count && i < 32; ++i) {
@@ -152,24 +187,86 @@ UIImage *NGSystemTabButtonImage(UIControl *control) {
     return hiddenImage;
 }
 
-BOOL NGActivateSystemTabControl(UITabBar *bar, UIControl *control) {
-    if (!bar || !control || !control.enabled || !control.window || !bar.window) return NO;
-    // UIKit handles selection before dispatching its private control event.
-    SEL buttonUp = NSSelectorFromString(@"_buttonUp:");
-    Method method = class_getInstanceMethod(object_getClass(bar), buttonUp);
-    if (method && method_getNumberOfArguments(method) == 3) {
-        char ret[8] = {0}, arg[8] = {0};
-        method_getReturnType(method, ret, sizeof(ret));
-        method_getArgumentType(method, 2, arg, sizeof(arg));
-        if (ret[0] == 'v' && arg[0] == '@') {
-            ((void (*)(id, SEL, id))objc_msgSend)(bar, buttonUp, control);
+BOOL NGSystemTabControlSelected(UIView *control) {
+    if (![control respondsToSelector:@selector(isSelected)]) return NO;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(control, @selector(isSelected));
+}
+
+BOOL NGSystemTabControlEnabled(UIView *control) {
+    if ([control isKindOfClass:UIControl.class]) return ((UIControl *)control).enabled;
+    return YES;
+}
+
+NSInteger NGSystemTabSelectedIndex(UITabBar *bar, NSArray<UIView *> *controls) {
+    if (bar.selectedItem && bar.items) {
+        NSUInteger index = [bar.items indexOfObjectIdenticalTo:bar.selectedItem];
+        if (index != NSNotFound && index < controls.count) return (NSInteger)index;
+    }
+    for (NSUInteger i = 0; i < controls.count; i++) {
+        if (NGSystemTabControlSelected(controls[i])) return (NSInteger)i;
+    }
+    // WeChat keeps selection in its tab bar controller, not in the UITabBar item state.
+    UIResponder *responder = (UIResponder *)bar;
+    SEL sel = @selector(selectedIndex);
+    while ((responder = responder.nextResponder)) {
+        if (![responder isKindOfClass:UIViewController.class]) continue;
+        if ([responder respondsToSelector:sel]) {
+            NSInteger index = ((NSInteger (*)(id, SEL))objc_msgSend)(responder, sel);
+            if (index >= 0 && (NSUInteger)index < controls.count) return index;
+        }
+        break;
+    }
+    return -1;
+}
+
+BOOL NGActivateSystemTabControl(UITabBar *bar, UIView *control, NSInteger index) {
+    if (!bar || !control || !control.window || !bar.window || index < 0) return NO;
+    Class buttonClass = NSClassFromString(@"UITabBarButton");
+    if (buttonClass && [control isKindOfClass:buttonClass] && [control isKindOfClass:UIControl.class]) {
+        UIControl *button = (UIControl *)control;
+        if (!button.enabled) return NO;
+        // UIKit handles selection before dispatching its private control event.
+        SEL buttonUp = NSSelectorFromString(@"_buttonUp:");
+        Method method = class_getInstanceMethod(object_getClass(bar), buttonUp);
+        if (method && method_getNumberOfArguments(method) == 3) {
+            char ret[8] = {0}, arg[8] = {0};
+            method_getReturnType(method, ret, sizeof(ret));
+            method_getArgumentType(method, 2, arg, sizeof(arg));
+            if (ret[0] == 'v' && arg[0] == '@') {
+                ((void (*)(id, SEL, id))objc_msgSend)(bar, buttonUp, control);
+                return YES;
+            }
+        }
+        UIControlEvents nativeEvent = NGActivationEvent(button);
+        if (nativeEvent) {
+            [button sendActionsForControlEvents:nativeEvent];
             return YES;
         }
     }
-    UIControlEvents event = NGActivationEvent(control);
-    if (!event) { NGSystemTabNote(@"no-button-action", bar); return NO; }
-    [control sendActionsForControlEvents:event];
-    return YES;
+    // Custom bars route their own item views (WeChat's WCTabBarView path).
+    SEL touchUp = NSSelectorFromString(@"onItemViewTouchUpInside:");
+    if ([bar respondsToSelector:touchUp]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(bar, touchUp, control);
+        return YES;
+    }
+    // Custom item views (WeChat's MMTabBarItemView) have no control events; the
+    // owning tab bar controller owns selection and implements setSelectedIndex:.
+    UIResponder *responder = (UIResponder *)bar;
+    while ((responder = responder.nextResponder)) {
+        if (![responder isKindOfClass:UIViewController.class]) continue;
+        if ([responder respondsToSelector:@selector(setSelectedIndex:)]) {
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(responder, @selector(setSelectedIndex:), index);
+            return YES;
+        }
+        break;
+    }
+    if ([control isKindOfClass:UIControl.class]) {
+        UIControlEvents event = NGActivationEvent((UIControl *)control);
+        if (!event) { NGSystemTabNote(@"no-button-action", bar); return NO; }
+        [(UIControl *)control sendActionsForControlEvents:event];
+        return YES;
+    }
+    return NO;
 }
 
 NSString *NGTabResourceBundlePath(void) {
@@ -208,6 +305,24 @@ static void NGSelected(UITabBar *bar, SEL cmd, UITabBarItem *item) {
     if (NGIsBaseBar(bar) && bar.window) [bar setNeedsLayout];
 }
 
+// WeChat's MMTabBar overrides layoutSubviews/didMoveToWindow, so the UITabBar
+// hooks above never run for it. Install the same notifications on that class.
+static IMP NGMMOrigLayout;
+static IMP NGMMOrigWindow;
+
+static void NGLayoutMM(UITabBar *bar, SEL cmd) {
+    if (NGMMOrigLayout) ((void (*)(id, SEL))NGMMOrigLayout)(bar, cmd);
+    if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) [NGSystemTabsBridge update:bar];
+}
+
+static void NGWindowMM(UITabBar *bar, SEL cmd) {
+    if (NGMMOrigWindow) ((void (*)(id, SEL))NGMMOrigWindow)(bar, cmd);
+    if (NGIsBaseBar(bar)) {
+        if (!bar.window) [NGSystemTabsBridge suspend:bar];
+        else [NGSystemTabsBridge update:bar];
+    }
+}
+
 static void NGInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs) {
     Method method = class_getInstanceMethod(cls, sel);
     if (*original || !method || method_getNumberOfArguments(method) != nargs) return;
@@ -235,6 +350,15 @@ static void NGInstallAll(void) {
     NGInstall(cls, @selector(layoutSubviews), (IMP)NGLayout, (IMP *)&NGOrigLayout, 2);
     NGInstall(cls, @selector(didMoveToWindow), (IMP)NGWindow, (IMP *)&NGOrigWindow, 2);
     NGInstall(cls, @selector(setSelectedItem:), (IMP)NGSelected, (IMP *)&NGOrigSelected, 3);
+    Class custom = NSClassFromString(@"MMTabBar");
+    if (custom && custom != UITabBar.class && [custom isSubclassOfClass:UITabBar.class]) {
+        if (class_getMethodImplementation(custom, @selector(layoutSubviews)) != (IMP)NGLayout) {
+            NGInstall(custom, @selector(layoutSubviews), (IMP)NGLayoutMM, &NGMMOrigLayout, 2);
+        }
+        if (class_getMethodImplementation(custom, @selector(didMoveToWindow)) != (IMP)NGWindow) {
+            NGInstall(custom, @selector(didMoveToWindow), (IMP)NGWindowMM, &NGMMOrigWindow, 2);
+        }
+    }
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
 
@@ -243,12 +367,6 @@ __attribute__((constructor)) static void NGStart(void) {
     NSString *identifier = main.bundleIdentifier;
     if (![main.bundlePath.pathExtension isEqualToString:@"app"] || !identifier.length ||
         [identifier isEqualToString:@"com.apple.springboard"]) return;
-    if (NGIsWeChatProcess()) {
-        if (NSThread.isMainThread) NGWeChatInstallHooks();
-        else dispatch_async(dispatch_get_main_queue(), ^{ NGWeChatInstallHooks(); });
-        return;
-    }
-    if ([identifier hasPrefix:@"com.tencent.xin"]) return;
     if (NSThread.isMainThread) NGInstallAll();
     else dispatch_async(dispatch_get_main_queue(), ^{ NGInstallAll(); });
 }

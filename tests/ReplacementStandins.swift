@@ -97,15 +97,26 @@ enum UIAccessibility {
     static let reduceTransparencyStatusDidChangeNotification = Notification.Name("transparency")
 }
 func NGTabResourceBundlePath() -> String? { CommandLine.arguments[1] }
-func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIControl]? { bar.controls }
-func NGSystemTabButtonTitle(_ control: UIControl, _ badge: String?) -> String? { control.nativeTitle == badge ? nil : control.nativeTitle }
-func NGSystemTabButtonImage(_ control: UIControl) -> UIImage? { control.nativeImage }
+func NGSystemTabControls(_ bar: UITabBar, _ count: Int) -> [UIView]? { bar.controls }
+func NGSystemTabButtonTitle(_ control: UIView, _ badge: String?) -> String? {
+    guard let control = control as? UIControl else { return nil }
+    return control.nativeTitle == badge ? nil : control.nativeTitle
+}
+func NGSystemTabButtonImage(_ control: UIView) -> UIImage? { (control as? UIControl)?.nativeImage }
+func NGSystemTabControlSelected(_ control: UIView) -> Bool { (control as? UIControl)?.isSelected ?? false }
+func NGSystemTabControlEnabled(_ control: UIView) -> Bool { (control as? UIControl)?.isEnabled ?? true }
+func NGSystemTabSelectedIndex(_ bar: UITabBar, _ controls: [UIView]) -> Int {
+    if let selected = bar.selectedItem, let items = bar.items,
+       let index = items.firstIndex(where: { $0 === selected }), index < controls.count { return index }
+    for (index, control) in controls.enumerated() where NGSystemTabControlSelected(control) { return index }
+    return -1
+}
 var nativeActivations = 0
 var nativeAllowsSelection = true
-func NGActivateSystemTabControl(_ bar: UITabBar, _ control: UIControl) -> Bool {
+func NGActivateSystemTabControl(_ bar: UITabBar, _ control: UIView, _ index: Int) -> Bool {
     nativeActivations += 1
-    if nativeAllowsSelection, let index = bar.controls?.firstIndex(where: { $0 === control }) {
-        bar.selectedItem = bar.items?[index]
+    if nativeAllowsSelection, let items = bar.items, index < items.count {
+        bar.selectedItem = items[index]
         SystemTabsBridge.update(bar) // Synchronous native layout must not re-enter selection.
     }
     return true
