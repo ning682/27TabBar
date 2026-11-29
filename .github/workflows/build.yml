@@ -15,7 +15,7 @@ permissions:
 jobs:
   package:
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Check pinned sources and adapter

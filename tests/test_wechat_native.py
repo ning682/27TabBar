@@ -55,7 +55,7 @@ def main():
             run('xcrun','--sdk','iphonesimulator','clang','-target',target,'-isysroot',sdk,'-fobjc-arc','-fblocks','-Wall','-Wextra','-Werror','-I',ROOT/'Sources','-I',ROOT/'tests','-c',source,'-o',out)
             objects.append(out)
         frameworks=[arg for name in ['UIKit','Foundation','Metal','MetalKit','QuartzCore','IOSurface','Accelerate','CoreGraphics'] for arg in ['-framework',name]]
-        run('xcrun','--sdk','iphonesimulator','swiftc','-target',target,'-sdk',sdk,'-swift-version','5','-parse-as-library','-Onone','-module-name','TheseusSystemTabs','-module-cache-path',tmp/'ModuleCache','-import-objc-header',bridge,'-Xcc','-I'+str(ROOT/'Sources'),'-Xcc','-I'+str(ROOT/'tests'),*sorted(staged.glob('*.swift')),*sorted((ROOT/'Sources').glob('*.swift')),ROOT/'tests/WeChatNativeApp.swift',*objects,*frameworks,'-o',app/'NativeTest',timeout=240)
+        run('xcrun','--sdk','iphonesimulator','swiftc','-target',target,'-sdk',sdk,'-swift-version','5','-parse-as-library','-Onone','-whole-module-optimization','-num-threads','2','-module-name','TheseusSystemTabs','-module-cache-path',tmp/'ModuleCache','-import-objc-header',bridge,'-Xcc','-I'+str(ROOT/'Sources'),'-Xcc','-I'+str(ROOT/'tests'),*sorted(staged.glob('*.swift')),*sorted((ROOT/'Sources').glob('*.swift')),ROOT/'tests/WeChatNativeApp.swift',*objects,*frameworks,'-o',app/'NativeTest',timeout=600)
         res=app/'TheseusSystemTabsResources.bundle';res.mkdir()
         (res/'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier':bundle+'.resources','CFBundleName':'TheseusSystemTabsResources','CFBundlePackageType':'BNDL'}))
         shader=ROOT/'Vendor/Theseus/Sources/Theseus/Shaders/TheseusShaders.metal'

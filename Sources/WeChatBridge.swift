@@ -41,7 +41,7 @@ private struct WeChatTabData: Equatable {
         let count = counts[event, default: 0]
         guard count < 8 else { return }
         counts[event] = count + 1
-        let line = "0.2.38 \(event) \(detail)\n"
+        let line = "0.2.39 \(event) \(detail)\n"
         guard let bytes = line.data(using: .utf8),
               let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
         let url = caches.appendingPathComponent("27TabBar-WeChat.log")
