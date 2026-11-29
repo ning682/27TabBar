@@ -182,7 +182,7 @@ void NGWeChatNote(NSString *message) {
     if (!NSThread.isMainThread || !message.length) return;
     if (!counts) counts = [NSMutableDictionary dictionary];
     NSInteger count = [counts[message] integerValue]; if (count >= 8) return; counts[message] = @(count + 1);
-    NSString *line = [NSString stringWithFormat:@"0.2.33 %@\n", message];
+    NSString *line = [NSString stringWithFormat:@"0.2.34 %@\n", message];
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/27TabBar-WeChat.log"];
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
@@ -240,9 +240,11 @@ static BOOL NGWCHookClass(const char *name) {
     BOOL selected=NGWCInstall(cls,"setSelectedIndex:",(IMP)NGWCSelected,&slot->selected,3,'Q');
     return layout && window && selected;
 }
+static void NGWCScanWindow(void);
 static NSUInteger NGWCRetry;
 static BOOL NGWCRetryScheduled;
 static BOOL NGWCObserved;
+static BOOL NGWCScanStarted;
 static void NGWCAttemptInstall(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ NGWCAttemptInstall(); });
@@ -252,9 +254,48 @@ static void NGWCAttemptInstall(void) {
     BOOL viewReady = NGWCHookClass("WCTabBarView");
     BOOL controllerReady = NGWCHookClass("WCTabBarController");
     NGWeChatNote([NSString stringWithFormat:@"install-attempt=%lu view=%d controller=%d", (unsigned long)NGWCRetry, viewReady, controllerReady]);
+    if (!NGWCScanStarted) {
+        NGWCScanStarted = YES;
+        NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) { (void)t; NGWCScanWindow(); }];
+        timer.tolerance = 0.1;
+        [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+    }
     if ((!viewReady || !controllerReady) && NGWCRetry < 30 && !NGWCRetryScheduled) {
         NGWCRetryScheduled = YES; NGWCRetry++;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ NGWCRetryScheduled=NO; NGWCAttemptInstall(); });
+    }
+}
+
+static void NGWCScanWindow(void) {
+    if (!NGIsWeChatProcess() || !NSThread.isMainThread) return;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    UIWindow *window = UIApplication.sharedApplication.keyWindow ?: UIApplication.sharedApplication.windows.firstObject;
+#pragma clang diagnostic pop
+    if (!window) return;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:window];
+    NSUInteger scanned = 0, wcBars = 0, mmBars = 0;
+    for (NSUInteger i = 0; i < queue.count && scanned < 400; i++, scanned++) {
+        UIView *view = queue[i];
+        if (NGWCIsClass(view, "WCTabBarView")) {
+            CGRect box = [view convertRect:view.bounds toView:window];
+            if (view.window && box.size.width >= 280 && box.size.height >= 40 && box.size.height <= 140) {
+                wcBars++;
+                [NGWeChatTabsBridge update:view];
+            }
+        } else if (NGWCIsClass(view, "MMTabBar")) {
+            mmBars++;
+        }
+        if (queue.count + view.subviews.count <= 400) [queue addObjectsFromArray:view.subviews];
+    }
+    static NSUInteger lastWC, lastMM; static BOOL loggedNone;
+    if (wcBars != lastWC || mmBars != lastMM) {
+        lastWC = wcBars; lastMM = mmBars;
+        NGWeChatNote([NSString stringWithFormat:@"scan wctabbar=%lu mmtabbar=%lu scanned=%lu", (unsigned long)wcBars, (unsigned long)mmBars, (unsigned long)scanned]);
+    }
+    if (!loggedNone && wcBars == 0 && scanned > 0) {
+        static NSUInteger emptyTicks; emptyTicks++;
+        if (emptyTicks >= 12) { loggedNone = YES; NGWeChatNote([NSString stringWithFormat:@"scan-no-wctabbar mmtabbar=%lu scanned=%lu", (unsigned long)mmBars, (unsigned long)scanned]); }
     }
 }
 void NGWeChatInstallHooks(void) {
