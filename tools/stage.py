@@ -816,7 +816,8 @@ def stage(dst):
         s = stability.appearance_tab(stability.drag_tab(s, replace), replace)
         s = hosted_appearance.tab(hosted_motion.tab(s, replace), replace)
         s = hosted_compositor.tab(s, replace)
-        return platter_edges.tab(s, replace)
+        s = platter_edges.tab(s, replace)
+        return stability.drag_snapshot_policy(s, replace)
 
     def adapted_renderer(s):
         s = nonblocking_lens_renderer(renderer_frame_policy(renderer(s)))

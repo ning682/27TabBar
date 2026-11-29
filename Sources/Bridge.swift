@@ -280,6 +280,10 @@ private struct TabData: Equatable {
         observed.add(bar)
         _ = lifecycle
         let previous = states.object(forKey: bar)
+        if previous?.glass.ngHostIsInteracting == true {
+            previous?.preserveReplacement(bar)
+            return
+        }
         guard let win = bar.window, let parent = bar.superview else {
             previous?.suspend(); return
         }

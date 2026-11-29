@@ -137,6 +137,31 @@ def drag_renderer(s, rep):
         }''')
 
 
+def drag_snapshot_policy(s, rep):
+    """Keep the per-frame Metal snapshot readback and chrome compositing off the
+    drag path.  The lens renders from its own live capture; the bar's snapshot
+    is only needed for static chrome/tint and is restored when the drag ends."""
+    s = rep(s, '    var ngHostIsInteracting: Bool { isDragging || isCollapsingLens }',
+            '''    var ngHostIsInteracting: Bool { isDragging || isCollapsingLens }
+
+    private func ngSetSnapshotCapture(_ enabled: Bool) {
+        if backgroundGlassView.providesCaptureSnapshot != enabled { backgroundGlassView.providesCaptureSnapshot = enabled }
+        if selectionView.providesCaptureSnapshot != enabled { selectionView.providesCaptureSnapshot = enabled }
+        if enabled {
+            backgroundGlassView.invalidateBackground()
+            selectionView.invalidateBackground()
+        }
+    }''')
+    s = rep(s, '        isDragging = true\n        ngFollowFrame = nil\n',
+            '        isDragging = true\n        ngFollowFrame = nil\n        ngSetSnapshotCapture(false)\n')
+    s = rep(s, '    private func endDragImmediately() {\n        ngGestureGate.clear()\n        isDragging = false',
+            '    private func endDragImmediately() {\n        ngGestureGate.clear()\n        isDragging = false\n        ngSetSnapshotCapture(true)')
+    s = rep(s, '        isDragging = false\n        hoveredIndex = -1\n        currentDragVelocity = .zero\n        flexSpreadDriver.stop()',
+            '        isDragging = false\n        hoveredIndex = -1\n        currentDragVelocity = .zero\n        ngSetSnapshotCapture(true)\n        flexSpreadDriver.stop()')
+    return rep(s, '            guard let self else { return }\n            self.updateAdaptiveAppearance()',
+               '            guard let self else { return }\n            if self.isDragging || self.isCollapsingLens { return }\n            self.updateAdaptiveAppearance()')
+
+
 def bounded_compensation(s, rep):
     s = rep(s, '    static func begin(in root: UIView) -> [Entry] {',
             '    static func begin(in root: UIView, region: CGRect?) -> [Entry] {')
