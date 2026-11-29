@@ -198,7 +198,7 @@ private struct TabData: Equatable {
         CATransaction.setDisableActions(true)
         nativeMask.frame = bar.bounds
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
-        let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? bar.alpha)
+        let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
         glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
         glass.alpha = presentedAlpha
         CATransaction.commit()
