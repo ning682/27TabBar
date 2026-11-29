@@ -54,6 +54,16 @@ def tabbar(s):
 
     private var ngRefreshingItems = false
 
+    func ngRefreshEnabledStates(_ enabled: [Bool]) {
+        guard enabled.count == items.count,
+              items.indices.contains(where: { items[$0].ngEnabled != enabled[$0] }) else { return }
+        var refreshed = items
+        for index in refreshed.indices { refreshed[index].ngEnabled = enabled[index] }
+        ngRefreshingItems = true
+        items = refreshed
+        ngRefreshingItems = false
+    }
+
     func ngRefreshItems(_ refreshed: [TheseusTabBarItem], changed: [Int]) {
         guard itemViews.count == refreshed.count else { items = refreshed; return }
         ngRefreshingItems = true

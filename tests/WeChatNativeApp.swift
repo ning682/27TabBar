@@ -78,6 +78,23 @@ private enum TestFailure: Error { case check(String) }
             try check(bar.selectedIndex == 2 && glass.selectedIndex == 2, "enabled native control could not select")
             bar.items[0].isEnabled = true
             bar.tabItems[0].isEnabled = true
+            let movingTouch = NGTestTouch()
+            movingTouch.testWindow = window
+            movingTouch.testTimestamp = input.testTimestamp + 1
+            movingTouch.testPoint = points[1]
+            host.touchesBegan([movingTouch], with: nil)
+            movingTouch.testTimestamp += 0.1
+            movingTouch.testPoint = points[2]
+            host.touchesMoved([movingTouch], with: nil)
+            host.touchesEnded([movingTouch], with: nil)
+            try check(glass.ngHostIsInteracting, "release animation was not active for eligibility regression")
+            bar.itemViews[0].isEnabled = false
+            WeChatTabsBridge.update(bar)
+            try check(!glass.items[0].ngEnabled, "native control disabled ignored during release animation")
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            bar.itemViews[0].isEnabled = true
+            WeChatTabsBridge.update(bar)
+            try check(glass.items[0].ngEnabled, "native control re-enable was not propagated")
             bar.itemViews[0].isEnabled = false
             WeChatTabsBridge.update(bar)
             try check(!glass.items[0].ngEnabled, "native control disabled ignored")
