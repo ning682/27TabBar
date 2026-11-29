@@ -27,12 +27,12 @@ private struct TabData: Equatable {
         // Keep only metadata from this exact item if UIKit is rebuilding its button.
         let native = NGTabPresentation.title(item.title) ?? NGTabPresentation.title(NGSystemTabButtonTitle(control, item.badgeValue))
         title = native ?? previous?.title ?? NGTabPresentation.shortLabel(item.accessibilityLabel)
-            ?? NGTabPresentation.shortLabel(control.accessibilityLabel)
+            ?? NGTabPresentation.shortLabel((control as? UIControl)?.accessibilityLabel)
         let rendered = item.image != nil && item.selectedImage != nil ? nil : NGSystemTabButtonImage(control)
         icon = item.image ?? (selected ? nil : rendered) ?? previous?.icon
             ?? (rendered ?? item.selectedImage)?.withRenderingMode(.alwaysTemplate)
         selectedIcon = item.selectedImage ?? (selected ? rendered : nil) ?? previous?.selectedIcon
-        accessibility = item.accessibilityLabel ?? control.accessibilityLabel
+        accessibility = item.accessibilityLabel ?? (control as? UIControl)?.accessibilityLabel
         badge = item.badgeValue
         badgeColor = item.badgeColor
         enabled = item.isEnabled && NGSystemTabControlEnabled(control)
