@@ -176,9 +176,9 @@ private struct WeChatTabData: Equatable {
         guard Thread.isMainThread,NGIsWeChatProcess(),!NGSystemTabIsCapturing(),!updating.contains(bar) else{return}
         if states.object(forKey:bar)?.activationPending == true { return }
         updating.add(bar);defer{updating.remove(bar)}
-        guard let window=bar.window,let frame=layoutFrame(bar,window),let snapshot=NGWeChatCopyTabs(bar) else{
-            states.object(forKey:bar)?.detach();states.removeObject(forKey:bar);return
-        }
+        guard let window=bar.window else { NGWeChatNote("update-skip no-window"); states.object(forKey:bar)?.detach();states.removeObject(forKey:bar);return }
+        guard let frame=layoutFrame(bar,window) else { NGWeChatNote("update-skip no-frame"); return }
+        guard let snapshot=NGWeChatCopyTabs(bar) else { return }
         let state:WeChatTabsState
         if let old=states.object(forKey:bar){state=old}else{state=WeChatTabsState(bar);states.setObject(state,forKey:bar)}
         state.apply(snapshot,bar:bar,window:window,frame:frame)

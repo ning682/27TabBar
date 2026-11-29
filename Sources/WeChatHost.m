@@ -90,39 +90,49 @@ static BOOL NGWCSelectionABI(id owner) {
     return arg[0] == 'Q' && NGWCArray(owner, "viewControllers").count == 4;
 }
 
+static void NGWCReject(const char *reason) {
+    NGWeChatNote([NSString stringWithFormat:@"snapshot-skip %s", reason]);
+}
+
 NGWeChatTabSnapshot *NGWeChatCopyTabs(UIView *bar) {
-    if (!NSThread.isMainThread || !NGIsWeChatProcess() || !bar.window || !NGWCIsClass(bar, "WCTabBarView")) return nil;
+    if (!NSThread.isMainThread || !NGIsWeChatProcess() || !bar.window || !NGWCIsClass(bar, "WCTabBarView")) { NGWCReject("window"); return nil; }
     id owner = NGWCOwner(bar);
-    if (!owner || !NGWCSelectionABI(owner)) return nil;
+    if (!owner || !NGWCSelectionABI(owner)) { NGWCReject("owner-abi"); return nil; }
     NSArray *models = NGWCArray(bar, "tabItems");
-    NSArray *views = NGWCArray(bar, "itemViews");
-    if (models.count != 4 || views.count != 4) return nil;
+    if (models.count != 4) { NGWCReject("tab-items"); return nil; }
     NSInteger selected = NGWCIndex(owner, "selectedIndex", -1);
-    if (selected < 0 || selected >= 4) return nil;
+    if (selected < 0 || selected >= 4) { NGWCReject("selected"); return nil; }
     NGWeChatTabSnapshot *snapshot = [NGWeChatTabSnapshot new];
     snapshot.selectedIndex = selected;
     NSMutableArray *entries = [NSMutableArray arrayWithCapacity:4];
     for (NSInteger i = 0; i < 4; i++) {
         id model = models[(NSUInteger)i];
-        UIView *itemView = NGWCAtIndex(bar, "itemViewAtIndex:", i) ?: views[(NSUInteger)i];
-        if (![itemView isKindOfClass:UIControl.class] || ![itemView isKindOfClass:NSClassFromString(@"WCTabBarItemView")]) return nil;
+        UIView *itemView = NGWCAtIndex(bar, "itemViewAtIndex:", i);
+        if (![itemView isKindOfClass:UIControl.class] || ![itemView isKindOfClass:NSClassFromString(@"WCTabBarItemView")]) { NGWCReject("item-view"); return nil; }
         NGWeChatTabEntry *entry = [NGWeChatTabEntry new];
         entry.identity = model;
         entry.title = NGWCObject(model, "title");
         entry.image = NGWCObject(model, "image");
         entry.selectedImage = NGWCObject(model, "selectedImage");
+        if (![entry.image isKindOfClass:UIImage.class]) {
+            UIImageView *imageView = NGWCObject(itemView, "imageView");
+            if ([imageView isKindOfClass:UIImageView.class] && [imageView image]) entry.image = imageView.image;
+        }
+        if (![entry.selectedImage isKindOfClass:UIImage.class]) entry.selectedImage = entry.image;
+        if (![entry.title isKindOfClass:NSString.class] || ![entry.title length]) {
+            UILabel *label = NGWCObject(itemView, "titleLabel");
+            if ([label isKindOfClass:UILabel.class]) entry.title = label.text;
+        }
         entry.accessibilityLabel = NGWCObject(model, "accessibilityLabel") ?: itemView.accessibilityLabel;
         entry.badge = NGWCObject(model, "badgeValue");
         entry.titleColor = NGWCObject(model, "titleColor");
         entry.selectedTitleColor = NGWCObject(model, "selectedTitleColor");
         entry.enabled = NGWCBool(model, "isEnabled", YES);
         id badgeView = NGWCObject(itemView, "badgeView");
-        UIView *dotView = NGWCObject(itemView, "badgeLabel") ?: NGWCObject(itemView, "customContentView");
-        BOOL explicitDot = [dotView isKindOfClass:UIView.class] && ![(UIView *)dotView isHidden] && ((UIView *)dotView).alpha > 0.01 && ((UIView *)dotView).bounds.size.width <= 14;
-        entry.redDot = NGWCBool(model, "showsRedDot", NO) || explicitDot ||
+        entry.redDot = NGWCBool(model, "showsRedDot", NO) ||
             ([badgeView isKindOfClass:UIView.class] && ![badgeView isHidden] && !entry.badge.length);
-        if (![entry.title isKindOfClass:NSString.class] ||
-            (![entry.image isKindOfClass:UIImage.class] && ![entry.selectedImage isKindOfClass:UIImage.class])) return nil;
+        if (![entry.title isKindOfClass:NSString.class] || ![entry.title length] ||
+            (![entry.image isKindOfClass:UIImage.class] && ![entry.selectedImage isKindOfClass:UIImage.class])) { NGWCReject("content"); return nil; }
         [entries addObject:entry];
     }
     snapshot.entries = entries;
@@ -141,12 +151,13 @@ NSInteger NGWeChatActivateTab(UIView *bar, NSInteger index) {
 
 NSString *NGWeChatInputState(UIView *bar) {
     if (!NSThread.isMainThread || !bar.window) return @"unavailable";
-    NSArray *models = NGWCArray(bar, "tabItems"), *views = NGWCArray(bar, "itemViews");
-    if (models.count != 4 || views.count != 4) return @"item-count-mismatch";
+    NSArray *models = NGWCArray(bar, "tabItems");
+    if (models.count != 4) return @"item-count-mismatch";
     NSMutableString *business = [NSMutableString string], *controls = [NSMutableString string];
     for (NSUInteger i = 0; i < 4; i++) {
         [business appendString:NGWCBool(models[i], "isEnabled", YES) ? @"1" : @"0"];
-        [controls appendString:NGWCBool(views[i], "isEnabled", YES) ? @"1" : @"0"];
+        UIView *view = NGWCAtIndex(bar, "itemViewAtIndex:", (NSInteger)i);
+        [controls appendString:NGWCBool(view, "isEnabled", YES) ? @"1" : @"0"];
     }
     return [NSString stringWithFormat:@"route=%@ models=%@ native-controls=%@", NGWCSelectionABI(NGWCOwner(bar)) ? @"controller" : @"unavailable", business, controls];
 }
@@ -171,7 +182,7 @@ void NGWeChatNote(NSString *message) {
     if (!NSThread.isMainThread || !message.length) return;
     if (!counts) counts = [NSMutableDictionary dictionary];
     NSInteger count = [counts[message] integerValue]; if (count >= 8) return; counts[message] = @(count + 1);
-    NSString *line = [NSString stringWithFormat:@"0.2.32 %@\n", message];
+    NSString *line = [NSString stringWithFormat:@"0.2.33 %@\n", message];
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/27TabBar-WeChat.log"];
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
