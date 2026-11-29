@@ -27,8 +27,17 @@
 - (void)onItemViewTouchUpInside:(UIControl *)sender;
 @end
 
-@interface NewMainTabBarViewController : UIViewController
+@interface WCTabBarController : UIViewController
 @property(nonatomic, strong) WCTabBarView *tabBarView;
+@property(nonatomic, copy) NSArray<UIViewController *> *viewControllers;
+@property(nonatomic) NSUInteger selectedIndex;
+@property(nonatomic) NSUInteger userSelectionCalls;
+@property(nonatomic) NSUInteger completedSelections;
+@property(nonatomic, readonly) UIViewController *selectedViewController;
+- (BOOL)compatibilityShouldSelectViewController:(UIViewController *)controller atIndex:(NSUInteger)index;
+- (void)handleUserSelectionAtIndex:(NSUInteger)index;
+@end
+@interface NewMainTabBarViewController : WCTabBarController
 @end
 
 @interface NGTestTouch : UITouch

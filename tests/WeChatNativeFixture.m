@@ -36,10 +36,30 @@
     self.calls++; self.itemSelectionHandler((NSUInteger)sender.tag);
 }
 @end
+@implementation WCTabBarController
+- (UIViewController *)selectedViewController {
+    return self.selectedIndex < self.viewControllers.count ? self.viewControllers[self.selectedIndex] : nil;
+}
+- (BOOL)compatibilityShouldSelectViewController:(UIViewController *)controller atIndex:(NSUInteger)index {
+    return !self.tabBarView.rejectSelection && index < self.viewControllers.count && self.viewControllers[index] == controller;
+}
+- (void)handleUserSelectionAtIndex:(NSUInteger)index {
+    self.userSelectionCalls++;
+    if (index >= self.viewControllers.count) return;
+    UIViewController *target = self.viewControllers[index];
+    if (![self compatibilityShouldSelectViewController:target atIndex:index]) return;
+    self.selectedIndex = index;
+    self.tabBarView.selectedIndex = index;
+    self.completedSelections++;
+}
+@end
 @implementation NewMainTabBarViewController
 - (void)viewDidLoad {
     [super viewDidLoad]; self.view.backgroundColor=UIColor.whiteColor;
+    self.viewControllers=@[[UIViewController new],[UIViewController new],[UIViewController new],[UIViewController new]];
     self.tabBarView=[[WCTabBarView alloc] initWithFrame:CGRectMake(0,self.view.bounds.size.height-83,self.view.bounds.size.width,83)];
+    __weak NewMainTabBarViewController *weakSelf=self;
+    self.tabBarView.itemSelectionHandler=^(NSUInteger index){ [weakSelf handleUserSelectionAtIndex:index]; };
     [self.view addSubview:self.tabBarView];
 }
 - (void)viewDidLayoutSubviews {

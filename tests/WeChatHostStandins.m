@@ -82,6 +82,23 @@
 @end
 @implementation NewMainTabBarViewController
 @end
+@interface ControllerRouteTestOwner : NewMainTabBarViewController
+@property(nonatomic, copy) NSArray<UIViewController *> *viewControllers;
+@property(nonatomic) NSUInteger selectedIndex;
+@property(nonatomic) NSUInteger userSelectionCalls;
+@property(nonatomic) NSUInteger completedSelections;
+@property(nonatomic) BOOL allowSelection;
+- (void)handleUserSelectionAtIndex:(NSUInteger)index;
+@end
+@implementation ControllerRouteTestOwner
+- (void)handleUserSelectionAtIndex:(NSUInteger)index {
+    self.userSelectionCalls++;
+    if (!self.allowSelection || index >= self.viewControllers.count) return;
+    self.selectedIndex=index;
+    self.tabBarView.selectedIndex=index;
+    self.completedSelections++;
+}
+@end
 
 @interface MMTabbarItem : WCTabBarItem
 @end
@@ -188,6 +205,25 @@ int main(void) { @autoreleasepool {
     ((UIView *)views[1]).subviews=[originalSubviews mutableCopy];
     bar.items=@[compatibility[0]];CHECK(NGWeChatCopyTabs(bar)==nil && NGWeChatActivateTab(bar,1)==1); // compatibility render metadata cannot veto native action
     bar.items=compatibility;
+    ControllerRouteTestOwner *routeOwner=[ControllerRouteTestOwner new];routeOwner.tabBarView=bar;
+    routeOwner.viewControllers=@[[UIViewController new],[UIViewController new],[UIViewController new],[UIViewController new]];
+    routeOwner.allowSelection=YES;bar.nextResponder=routeOwner;
+    for (NSInteger i=0;i<4;i++) { ((UIControl *)views[i]).enabled=NO; ((WCTabBarItem *)items[i]).enabled=YES; ((WCTabBarItem *)compatibility[i]).enabled=YES; }
+    NSUInteger buttonCalls=bar.calls;
+    CHECK(NGWCUserSelectionController(bar)==routeOwner);
+    for (NSInteger i=0;i<4;i++) {
+        CHECK(NGWeChatCopyTabs(bar).entries[i].enabled);
+        CHECK(NGWeChatActivateTab(bar,i)==i && routeOwner.selectedIndex==(NSUInteger)i);
+    }
+    CHECK(routeOwner.userSelectionCalls==4 && routeOwner.completedSelections==4 && bar.calls==buttonCalls);
+    routeOwner.allowSelection=NO;
+    CHECK(NGWeChatActivateTab(bar,1)==3 && routeOwner.userSelectionCalls==5 && routeOwner.completedSelections==4);
+    ((WCTabBarItem *)items[0]).enabled=NO;
+    CHECK(!NGWeChatCopyTabs(bar).entries[0].enabled && NGWeChatActivateTab(bar,0)==-1 && routeOwner.userSelectionCalls==5);
+    for (NSInteger i=0;i<4;i++) CHECK(!((UIControl *)views[i]).enabled);
+    routeOwner.viewControllers=@[];CHECK(NGWCUserSelectionController(bar)==nil);
+    CHECK(NGWeChatActivateTab(bar,0)==-1 && bar.calls==buttonCalls);
+    bar.nextResponder=owner;
     NGWCInstallClasses();IMP first=NGWCSlots[1].layout;NGWCInstallClasses();CHECK(first==NGWCSlots[1].layout && first!=(IMP)NGWCLayout);
     ngTestOverlay=YES;bar.hidden=NO;NGSystemTabCaptureBegin();bar.hidden=YES;CHECK(!bar.hidden);NGSystemTabCaptureEnd();bar.hidden=YES;CHECK(bar.hidden);
     puts("wechat_production_snapshot_activation_hooks_ok");

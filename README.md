@@ -16,15 +16,17 @@
 - 背景取同一窗口的 UIKit 图层，在内存中渲染，不写屏幕截图、不联网。不保证 WebKit/视频/其他跨进程合成内容能出现在折射里。没有完成真机覆盖测试。
 - 上游 Swift/Metal 及许可原样保存于 `Vendor/Theseus`，锁定 `71ca1c127a4e7fe3387361f160c4890dbd427f66`。构建时以 `tools/stage.py` 生成适配副本；shader 不改。
 
-## 微信适配（0.2.40）
+## 微信适配（0.2.41）
 
 适配说明：
 
-0.2.40 延续真实原生控件作为交互资格来源，并修复 Theseus 释放动画期间暂缓整份渲染快照、造成按钮 enabled 状态短时不同步的问题。新增独立启用状态刷新，不重建 itemViews、不重置选中胶囊或打断镜片动画。真实按钮禁用与微信原生选择许可仍受尊重；图标、文字、颜色、材质和动画不变。UIKit 回归覆盖模型禁用但控件可用、控件禁用、恢复启用，以及连续点击和拖动。
+0.2.41 修复设备日志明确显示的输入阻断：微信 8.0.79.35 中 `WCTabBarItemView` 均为 `enabled=NO`，但 `WCTabBarItem` 业务模型为 `enabled=YES`。WeChat 的 `WCTabBarController -handleUserSelectionAtIndex:` 已验证会调用 `compatibilityShouldSelectViewController:atIndex:`、提交选中、回调 did-select 并同步 tabBarView。适配改为调用这条真实用户选择流程，不再让全禁用的 UIKit 按钮否决玻璃宿主输入；微信自己的业务禁用和 shouldSelect 拒绝仍有效。不直接改写 selectedIndex，也不强制启用原按钮。
 
-当前源码和构建仓库为 `ning682/27TabBar`，默认分支 `main`。旧仓库与历史构建镜像保留，本次不向软件源发布。
+新增 UIKit 回归精确覆盖设备状态：四个原生控件全部禁用、业务模型启用，四项点击与拖动；拒绝选择不提交、业务禁用拒绝、取消不提交、原生控件始终保持禁用。此模拟器回归不等于微信真机实测。
 
-微信点击/拖动由窗口级透传宿主接收并调用 Theseus 自己的输入方法，松手后进入微信 `onItemViewTouchUpInside:`，取消不提交。有限次诊断写入微信数据容器 `Library/Caches/27TabBar-WeChat.log`：内部 items/slots/启用位、开始准入、结束时拖动态、Swift 拒绝原因、原生校验阶段及选中回读。
+当前源码和构建仓库为 `ning682/27TabBar`，默认分支 `main`。本次不向软件源发布。
+
+微信点击/拖动由窗口级透传宿主接收并调用 Theseus 自己的输入方法，随后走微信控制器用户选择流程。有限次诊断写入微信数据容器 `Library/Caches/27TabBar-WeChat.log`，增加 `route=controller` 路由标记。
 
 CI 新增实际 iOS Simulator UIKit 集成测试，使用生产 Swift/ObjC 接入代码与真实 UIView/UIControl，以合成 UITouch 驱动触摸处理函数，验证点击、拖动、取消、禁用、原生拒绝与最终选中回读；它不是硬件触摸或当前微信真机测试。
 

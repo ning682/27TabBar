@@ -50,11 +50,15 @@ def main():
     assert 'NGWeChatCopyTabs' not in modern
     assert 'compatibility ?: nativeItems' not in modern
     assert 'if (!((UIControl *)control).enabled) return -1;' in modern
-    assert 'modern ? ((UIControl *)view).enabled' in source
+    assert 'selectionController ? NGWCBool(nativeModel, "isEnabled", YES)' in source
+    assert 'handleUserSelectionAtIndex:' in modern and 'NGWCIndex(selectionController, "selectedIndex", -1)' in modern
+    assert 'controller-selection-accepted' in source and 'controller-selection-rejected' in source
+    assert 'NGWCObject(owner, "tabBarView") != bar' in source
+    assert 'indexType[0]' in source and 'viewControllers' in source
     assert 'NGWeChatLastActivationStatus' in source and 'NGWeChatLastActivationStatus()' in bridge
     assert 'ngInputTrace' in stage_source and 'begin-rejected' in stage_source
     assert 'ObjectIdentifier(before.entries' not in bridge
-    assert '0.2.40' in (ROOT/'tools/build.py').read_text()
+    assert '0.2.41' in (ROOT/'tools/build.py').read_text()
     with tempfile.TemporaryDirectory(prefix='wechat-adapter-') as d:
         p=Path(d)/'main.m';p.write_text(data)
         if '--emit' in sys.argv:
