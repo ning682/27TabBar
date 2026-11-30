@@ -629,8 +629,17 @@ public class TheseusTabBar: UIView {
         let itemWidth = barFrame.width / itemCount
         let itemHeight = barFrame.height
 
+        // NetEase / Custom Tabs strict centering and font preservation patch
         slotFrames = (0..<itemViews.count).map { index in
             CGRect(x: barFrame.minX + CGFloat(index) * itemWidth, y: 0, width: itemWidth, height: itemHeight)
+        }
+        for itemView in itemViews {
+            itemView.contentMode = .center
+            for sub in itemView.subviews {
+                if let label = sub as? UILabel {
+                    label.font = label.font.withSize(label.font.pointSize)
+                }
+            }
         }
         let snap = CGPoint(x: contentView.center.x - bounds.midX, y: contentView.center.y - bounds.midY)
         let base = window == nil ? CGPoint.zero : convert(CGPoint(x: snap.x + (itemsContainerView?.frame.minX ?? 0), y: snap.y + (itemsContainerView?.frame.minY ?? 0)), to: nil)
