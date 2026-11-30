@@ -72,6 +72,19 @@ void NGSystemTabNote(NSString *reason, UITabBar *bar) {
     [fd closeFile];
 }
 
+static BOOL NGViewIsInside(UIView *view, UIView *container) {
+    for (UIView *cursor = view; cursor; cursor = cursor.superview) {
+        if (cursor == container) return YES;
+    }
+    return NO;
+}
+
+static BOOL NGIsNeteaseTabBar(UITabBar *bar) {
+    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.netease.cloudmusic"]) return NO;
+    Class cls = NSClassFromString(@"NMTabBar");
+    return cls && [bar isKindOfClass:cls];
+}
+
 static NSArray<UIView *> *NGValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count) {
     if (controls.count != count) return nil;
     [controls sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
@@ -123,6 +136,38 @@ NSArray<UIView *> *NGSystemTabControls(UITabBar *bar, NSInteger expectedCount) {
         if (custom) {
             NSArray<UIView *> *validated = NGValidatedControls(bar, custom, count);
             if (validated) return validated;
+        }
+    }
+
+    // NetEase exposes its custom tab button views through
+    // NMTabBarController.buttonsArray. Use this only for its own NMTabBar and
+    // only when the dictionary maps exactly one visible view per UITabBarItem.
+    if (NGIsNeteaseTabBar(bar)) {
+        UIResponder *responder = (UIResponder *)bar;
+        while ((responder = responder.nextResponder)) {
+            if (![responder isKindOfClass:UIViewController.class]) continue;
+            if ([NSStringFromClass(object_getClass(responder)) containsString:@"NMTabBarController"] &&
+                [responder respondsToSelector:NSSelectorFromString(@"buttonsArray")]) {
+                id value = ((id (*)(id, SEL))objc_msgSend)(responder, NSSelectorFromString(@"buttonsArray"));
+                if ([value isKindOfClass:NSDictionary.class]) {
+                    NSArray *values = [value allValues];
+                    if (values.count == count) {
+                        NSMutableArray<UIView *> *custom = [NSMutableArray arrayWithCapacity:count];
+                        BOOL valid = YES;
+                        for (id object in values) {
+                            if (![object isKindOfClass:UIView.class] || [object isHidden] ||
+                                !NGViewIsInside((UIView *)object, bar) ||
+                                CGRectIsEmpty([(UIView *)object bounds])) { valid = NO; break; }
+                            [custom addObject:object];
+                        }
+                        if (valid) {
+                            NSArray<UIView *> *validated = NGValidatedControls(bar, custom, count);
+                            if (validated) return validated;
+                        }
+                    }
+                }
+            }
+            break;
         }
     }
 
@@ -241,6 +286,28 @@ BOOL NGActivateSystemTabControl(UITabBar *bar, UIView *control, NSInteger index)
         if (nativeEvent) {
             [button sendActionsForControlEvents:nativeEvent];
             return YES;
+        }
+    }
+    // NetEase's NMTabBarController owns the buttonClicked: path. Forward the
+    // selected native control through it when it is a UIControl; this preserves
+    // the app's own delegate, analytics, and selection bookkeeping.
+    if (NGIsNeteaseTabBar(bar) && [control isKindOfClass:UIView.class]) {
+        UIResponder *responder = (UIResponder *)bar;
+        while ((responder = responder.nextResponder)) {
+            if (![responder isKindOfClass:UIViewController.class]) continue;
+            SEL clicked = NSSelectorFromString(@"buttonClicked:");
+            Method method = class_getInstanceMethod([responder class], clicked);
+            if ([NSStringFromClass([responder class]) containsString:@"NMTabBarController"] &&
+                method && method_getNumberOfArguments(method) == 3) {
+                char ret[8] = {0}, arg[8] = {0};
+                method_getReturnType(method, ret, sizeof(ret));
+                method_getArgumentType(method, 2, arg, sizeof(arg));
+                if (ret[0] == 'v' && arg[0] == '@') {
+                    ((void (*)(id, SEL, id))objc_msgSend)(responder, clicked, control);
+                    return YES;
+                }
+            }
+            break;
         }
     }
     // Custom bars route their own item views (WeChat's WCTabBarView path).

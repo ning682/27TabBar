@@ -20,8 +20,17 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.2.39'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.2.40'
+    host = (ROOT/'Sources/Host.m').read_text()
+    assert '@"com.netease.cloudmusic"' in host
+    assert '@"NMTabBar"' in host and '@"NMTabBarController"' in host
+    assert '[bar isKindOfClass:cls]' in host and 'NGViewIsInside((UIView *)object, bar)' in host
+    assert '@"buttonsArray"' in host and 'NGValidatedControls(bar, custom, count)' in host
+    assert '@"buttonClicked:"' in host and 'method_getNumberOfArguments(method) == 3' in host
+    assert 'method_getReturnType(method, ret, sizeof(ret))' in host
+    assert 'method_getArgumentType(method, 2, arg, sizeof(arg))' in host
     for file in [*ROOT.glob('tools/*.py'), *ROOT.glob('tests/*.py')]:
+
         ast.parse(file.read_text(), filename=str(file))
     bridge = (ROOT/'Sources/Bridge.swift').read_text()
     assert 'win.safeAreaInsets.bottom + 5 - 63' in bridge
