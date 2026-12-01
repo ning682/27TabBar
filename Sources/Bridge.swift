@@ -140,7 +140,7 @@ private struct TabData: Equatable {
         // flag leaves an empty strip, then the bar pops back in — the flash the
         // user sees. Keep following for a short grace window instead; the
         // chat page case still hides because there the bar stays hidden.
-        let now = CACurrentMediaTime()
+        let now = ProcessInfo.processInfo.systemUptime
         let previousOrigin = lastPresentedOrigin
         let previousAt = lastPresentedAt
         lastPresentedOrigin = origin
