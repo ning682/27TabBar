@@ -1,5 +1,4 @@
 #import "Host.h"
-#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <dispatch/dispatch.h>
 #import <dlfcn.h>
@@ -10,13 +9,9 @@
 // generated Swift header into the bridging header's own module.
 @interface NGSystemTabsBridge : NSObject
 + (void)update:(UITabBar *)bar;
-+ (void)syncBar:(UITabBar *)bar;
 + (void)detach:(UITabBar *)bar;
 + (void)suspend:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
-+ (CALayer *)maskForBar:(UITabBar *)bar;
-+ (UIView *)overlayViewForBar:(UITabBar *)bar;
-+ (CGRect)overlayFrameInBar:(UITabBar *)bar;
 @end
 
 typedef UIView *(*NGHitIMP)(UITabBar *, SEL, CGPoint, UIEvent *);
@@ -77,19 +72,6 @@ void NGSystemTabNote(NSString *reason, UITabBar *bar) {
     [fd closeFile];
 }
 
-static BOOL NGViewIsInside(UIView *view, UIView *container) {
-    for (UIView *cursor = view; cursor; cursor = cursor.superview) {
-        if (cursor == container) return YES;
-    }
-    return NO;
-}
-
-static BOOL NGIsNeteaseTabBar(UITabBar *bar) {
-    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.netease.cloudmusic"]) return NO;
-    Class cls = NSClassFromString(@"NMTabBar");
-    return cls && [bar isKindOfClass:cls];
-}
-
 static NSArray<UIView *> *NGValidatedControls(UITabBar *bar, NSMutableArray<UIView *> *controls, NSUInteger count) {
     if (controls.count != count) return nil;
     [controls sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
@@ -141,38 +123,6 @@ NSArray<UIView *> *NGSystemTabControls(UITabBar *bar, NSInteger expectedCount) {
         if (custom) {
             NSArray<UIView *> *validated = NGValidatedControls(bar, custom, count);
             if (validated) return validated;
-        }
-    }
-
-    // NetEase exposes its custom tab button views through
-    // NMTabBarController.buttonsArray. Use this only for its own NMTabBar and
-    // only when the dictionary maps exactly one visible view per UITabBarItem.
-    if (NGIsNeteaseTabBar(bar)) {
-        UIResponder *responder = (UIResponder *)bar;
-        while ((responder = responder.nextResponder)) {
-            if (![responder isKindOfClass:UIViewController.class]) continue;
-            if ([NSStringFromClass(object_getClass(responder)) containsString:@"NMTabBarController"] &&
-                [responder respondsToSelector:NSSelectorFromString(@"buttonsArray")]) {
-                id value = ((id (*)(id, SEL))objc_msgSend)(responder, NSSelectorFromString(@"buttonsArray"));
-                if ([value isKindOfClass:NSDictionary.class]) {
-                    NSArray *values = [value allValues];
-                    if (values.count == count) {
-                        NSMutableArray<UIView *> *custom = [NSMutableArray arrayWithCapacity:count];
-                        BOOL valid = YES;
-                        for (id object in values) {
-                            if (![object isKindOfClass:UIView.class] || [object isHidden] ||
-                                !NGViewIsInside((UIView *)object, bar) ||
-                                CGRectIsEmpty([(UIView *)object bounds])) { valid = NO; break; }
-                            [custom addObject:object];
-                        }
-                        if (valid) {
-                            NSArray<UIView *> *validated = NGValidatedControls(bar, custom, count);
-                            if (validated) return validated;
-                        }
-                    }
-                }
-            }
-            break;
         }
     }
 
@@ -293,28 +243,6 @@ BOOL NGActivateSystemTabControl(UITabBar *bar, UIView *control, NSInteger index)
             return YES;
         }
     }
-    // NetEase's NMTabBarController owns the buttonClicked: path. Forward the
-    // selected native control through it when it is a UIControl; this preserves
-    // the app's own delegate, analytics, and selection bookkeeping.
-    if (NGIsNeteaseTabBar(bar) && [control isKindOfClass:UIView.class]) {
-        UIResponder *responder = (UIResponder *)bar;
-        while ((responder = responder.nextResponder)) {
-            if (![responder isKindOfClass:UIViewController.class]) continue;
-            SEL clicked = NSSelectorFromString(@"buttonClicked:");
-            Method method = class_getInstanceMethod([responder class], clicked);
-            if ([NSStringFromClass([responder class]) containsString:@"NMTabBarController"] &&
-                method && method_getNumberOfArguments(method) == 3) {
-                char ret[8] = {0}, arg[8] = {0};
-                method_getReturnType(method, ret, sizeof(ret));
-                method_getArgumentType(method, 2, arg, sizeof(arg));
-                if (ret[0] == 'v' && arg[0] == '@') {
-                    ((void (*)(id, SEL, id))objc_msgSend)(responder, clicked, control);
-                    return YES;
-                }
-            }
-            break;
-        }
-    }
     // Custom bars route their own item views (WeChat's WCTabBarView path).
     SEL touchUp = NSSelectorFromString(@"onItemViewTouchUpInside:");
     if ([bar respondsToSelector:touchUp]) {
@@ -415,263 +343,6 @@ static void NGInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsign
     }
 }
 
-static BOOL NGInTabSnapshot;
-
-static UIView *NGOverlayForBar(UITabBar *bar) {
-    if (!NSThread.isMainThread || NGInTabSnapshot || NGSystemTabIsCapturing()) return nil;
-    if (![bar isKindOfClass:UITabBar.class]) return nil;
-    return [NGSystemTabsBridge overlayViewForBar:bar];
-}
-
-static CGRect NGOverlayRectInBar(UITabBar *bar, UIView *glass) {
-    CGRect saved = [NGSystemTabsBridge overlayFrameInBar:bar];
-    if (!CGRectIsNull(saved) && saved.size.width > 0 && saved.size.height > 0) {
-        return saved;
-    }
-    if (glass.superview && glass.superview == bar.superview) {
-        return CGRectOffset(glass.frame, -bar.frame.origin.x, -bar.frame.origin.y);
-    }
-    return [bar convertRect:glass.bounds fromView:glass];
-}
-
-static BOOL NGOverlayVisibleForSnapshot(UIView *glass) {
-    return glass && !glass.hidden && glass.alpha > 0.01 &&
-           glass.bounds.size.width > 0 && glass.bounds.size.height > 0;
-}
-
-typedef UIView *(*NGSnapshotIMP)(UITabBar *, SEL, BOOL);
-typedef UIView *(*NGResizableSnapshotIMP)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets);
-typedef BOOL (*NGDrawHierarchyIMP)(UITabBar *, SEL, CGRect, BOOL);
-typedef void (*NGLayerRenderIMP)(CALayer *, SEL, CGContextRef);
-typedef void (*NGSetHiddenIMP)(UITabBar *, SEL, BOOL);
-
-static NGSnapshotIMP NGOrigSnapshot;
-static NGResizableSnapshotIMP NGOrigResizableSnapshot;
-static NGDrawHierarchyIMP NGOrigDrawHierarchy;
-static NGLayerRenderIMP NGOrigLayerRender;
-static NGSnapshotIMP NGMMOrigSnapshot;
-static NGSetHiddenIMP NGMMOrigSetHidden;
-
-static UIView *NGBuildOverlaySnapshot(UITabBar *bar, UIView *glass, CGRect containerFrame, CGRect cropRect, BOOL afterUpdates) {
-    UIView *container = [[UIView alloc] initWithFrame:containerFrame];
-    container.backgroundColor = UIColor.clearColor;
-    container.opaque = NO;
-    container.clipsToBounds = NO;
-    if (!glass || glass.bounds.size.width <= 0 || glass.bounds.size.height <= 0) return container;
-    NGInTabSnapshot = YES;
-    UIView *snap = nil;
-    if (!glass.hidden && glass.alpha > 0.01 && glass.window) {
-        snap = [glass snapshotViewAfterScreenUpdates:afterUpdates];
-        if (!snap && !afterUpdates) {
-            snap = [glass snapshotViewAfterScreenUpdates:YES];
-        }
-    } else {
-        BOOL wasHidden = glass.hidden;
-        CGFloat oldAlpha = glass.alpha;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        glass.hidden = NO;
-        glass.alpha = 1.0;
-        [CATransaction commit];
-        snap = [glass snapshotViewAfterScreenUpdates:YES];
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        glass.hidden = wasHidden;
-        glass.alpha = oldAlpha;
-        [CATransaction commit];
-    }
-    if (snap) {
-        CGRect rel = NGOverlayRectInBar(bar, glass);
-        snap.frame = CGRectOffset(rel, -cropRect.origin.x, -cropRect.origin.y);
-        [container addSubview:snap];
-    }
-    NGInTabSnapshot = NO;
-    return container;
-}
-
-static UIView *NGSnapshotView(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
-    UIView *glass = NGOverlayForBar(bar);
-    if (glass) {
-        return NGBuildOverlaySnapshot(bar, glass, CGRectMake(0, 0, bar.bounds.size.width, bar.bounds.size.height), bar.bounds, afterUpdates);
-    }
-    return NGOrigSnapshot(bar, cmd, afterUpdates);
-}
-
-static UIView *NGSnapshotViewMM(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
-    UIView *glass = NGOverlayForBar(bar);
-    if (glass) {
-        // WeChat's MMTabBar -snapshotViewAfterScreenUpdates: sets the returned
-        // container's frame to self.frame (not bounds). Match that contract.
-        return NGBuildOverlaySnapshot(bar, glass, bar.frame, bar.bounds, afterUpdates);
-    }
-    return NGMMOrigSnapshot ? NGMMOrigSnapshot(bar, cmd, afterUpdates) : nil;
-}
-
-static BOOL NGIsWeChatTabBar(UITabBar *bar) {
-    Class cls = NSClassFromString(@"MMTabBar");
-    return cls && [bar isKindOfClass:cls];
-}
-
-static BOOL NGIsTabButtonView(UIView *view) {
-    Class uiBtn = NSClassFromString(@"UITabBarButton");
-    if (uiBtn && [view isKindOfClass:uiBtn]) return YES;
-    Class mmItem = NSClassFromString(@"MMTabBarItemView");
-    if (mmItem && [view isKindOfClass:mmItem]) return YES;
-    Class mmMain = NSClassFromString(@"MMMainTabBarItemView");
-    if (mmMain && [view isKindOfClass:mmMain]) return YES;
-    return NO;
-}
-
-static BOOL NGViewContainsTabButton(UIView *view, NSUInteger depth) {
-    if (NGIsTabButtonView(view)) return YES;
-    if (depth >= 3) return NO;
-    for (UIView *sub in view.subviews) {
-        if (NGViewContainsTabButton(sub, depth + 1)) return YES;
-    }
-    return NO;
-}
-
-void NGSetWeChatTabBarBackgroundHidden(UITabBar *bar, BOOL hidden) {
-    if (!NSThread.isMainThread || !bar || !NGIsWeChatTabBar(bar)) return;
-    CGFloat targetAlpha = hidden ? 0.0 : 1.0;
-    SEL bgSel = NSSelectorFromString(@"backgroundView");
-    if ([bar respondsToSelector:bgSel]) {
-        UIView *bg = ((UIView *(*)(id, SEL))objc_msgSend)(bar, bgSel);
-        if ([bg isKindOfClass:UIView.class]) {
-            if (bg.alpha != targetAlpha) bg.alpha = targetAlpha;
-            if (bg.hidden != hidden) bg.hidden = hidden;
-        }
-    }
-    for (UIView *sub in bar.subviews) {
-        if (sub.alpha != targetAlpha) sub.alpha = targetAlpha;
-        if (!NGViewContainsTabButton(sub, 0) && sub.hidden != hidden) {
-            sub.hidden = hidden;
-        }
-    }
-}
-
-static void NGSetHiddenMM(UITabBar *bar, SEL cmd, BOOL hidden) {
-    if (NGMMOrigSetHidden) NGMMOrigSetHidden(bar, cmd, hidden);
-    if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) {
-        [NGSystemTabsBridge syncBar:bar];
-        [NGSystemTabsBridge update:bar];
-    }
-}
-
-typedef void (*NGVoidIMP)(UITabBar *, SEL);
-typedef void (*NGSetBgColorIMP)(UITabBar *, SEL, UIColor *, BOOL);
-typedef void (*NGSetMaskIMP)(CALayer *, SEL, CALayer *);
-
-static NGVoidIMP NGMMOrigDidMoveToSuperview;
-static NGVoidIMP NGMMOrigAddCustomBg;
-static NGSetBgColorIMP NGMMOrigSetTabBgColor;
-static NGSetMaskIMP NGOrigLayerSetMask;
-
-static void NGSuperviewMM(UITabBar *bar, SEL cmd) {
-    if (NGMMOrigDidMoveToSuperview) NGMMOrigDidMoveToSuperview(bar, cmd);
-    if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) {
-        [NGSystemTabsBridge syncBar:bar];
-    }
-}
-
-static void NGAddCustomBgMM(UITabBar *bar, SEL cmd) {
-    if (NGMMOrigAddCustomBg) NGMMOrigAddCustomBg(bar, cmd);
-    if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) {
-        [NGSystemTabsBridge syncBar:bar];
-    }
-}
-
-static void NGSetTabBgColorMM(UITabBar *bar, SEL cmd, UIColor *color, BOOL useBlur) {
-    if (NGMMOrigSetTabBgColor) NGMMOrigSetTabBgColor(bar, cmd, color, useBlur);
-    if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) {
-        [NGSystemTabsBridge syncBar:bar];
-    }
-}
-
-static void NGSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
-    if (NSThread.isMainThread) {
-        id delegate = layer.delegate;
-        if (delegate && [delegate isKindOfClass:UITabBar.class] && NGIsWeChatTabBar((UITabBar *)delegate)) {
-            CALayer *expected = [NGSystemTabsBridge maskForBar:(UITabBar *)delegate];
-            if (expected && mask != expected) {
-                NGOrigLayerSetMask(layer, cmd, expected);
-                return;
-            }
-        }
-    }
-    NGOrigLayerSetMask(layer, cmd, mask);
-}
-
-static UIView *NGResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets) {
-    UIView *glass = NGOverlayForBar(bar);
-    if (glass) {
-        return NGBuildOverlaySnapshot(bar, glass, CGRectMake(0, 0, rect.size.width, rect.size.height), rect, afterUpdates);
-    }
-    return NGOrigResizableSnapshot(bar, cmd, rect, afterUpdates, capInsets);
-}
-
-static BOOL NGDrawHierarchy(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates) {
-    UIView *glass = NGOverlayForBar(bar);
-    if (glass) {
-        if (!NGOverlayVisibleForSnapshot(glass)) return YES;
-        NGInTabSnapshot = YES;
-        CGRect rel = NGOverlayRectInBar(bar, glass);
-        CGFloat sx = bar.bounds.size.width > 0 ? rect.size.width / bar.bounds.size.width : 1.0;
-        CGFloat sy = bar.bounds.size.height > 0 ? rect.size.height / bar.bounds.size.height : 1.0;
-        CGRect target = CGRectMake(rect.origin.x + rel.origin.x * sx,
-                                   rect.origin.y + rel.origin.y * sy,
-                                   rel.size.width * sx,
-                                   rel.size.height * sy);
-        BOOL ok = [glass drawViewHierarchyInRect:target afterScreenUpdates:afterUpdates];
-        NGInTabSnapshot = NO;
-        return ok;
-    }
-    return NGOrigDrawHierarchy(bar, cmd, rect, afterUpdates);
-}
-
-static void NGLayerRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
-    id delegate = layer.delegate;
-    if (ctx && delegate && [delegate isKindOfClass:UITabBar.class]) {
-        UITabBar *bar = (UITabBar *)delegate;
-        UIView *glass = NGOverlayForBar(bar);
-        if (glass) {
-            if (NGOverlayVisibleForSnapshot(glass)) {
-                NGInTabSnapshot = YES;
-                CGRect rel = NGOverlayRectInBar(bar, glass);
-                if (UIGraphicsGetCurrentContext() == ctx) {
-                    [glass drawViewHierarchyInRect:rel afterScreenUpdates:NO];
-                } else {
-                    CGContextSaveGState(ctx);
-                    CGContextTranslateCTM(ctx, rel.origin.x, rel.origin.y);
-                    NGOrigLayerRender(glass.layer, cmd, ctx);
-                    CGContextRestoreGState(ctx);
-                }
-                NGInTabSnapshot = NO;
-            }
-            return;
-        }
-    }
-    NGOrigLayerRender(layer, cmd, ctx);
-}
-
-static void NGInstallChecked(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs, char expectedRet) {
-    Method method = class_getInstanceMethod(cls, sel);
-    if (*original || !method || method_getNumberOfArguments(method) != nargs) return;
-    char ret[8] = {0};
-    method_getReturnType(method, ret, sizeof(ret));
-    if (expectedRet == 'B') {
-        if (ret[0] != 'B' && ret[0] != 'c') return;
-    } else if (ret[0] != expectedRet) {
-        return;
-    }
-    IMP impl = method_getImplementation(method);
-    if (!impl || impl == replacement) return;
-    *original = impl;
-    if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
-        *original = method_setImplementation(method, replacement);
-    }
-}
-
 static void NGInstallAll(void) {
     NGSystemTabNote(@"loaded-own-replacement", nil);
     Class cls = UITabBar.class;
@@ -679,14 +350,6 @@ static void NGInstallAll(void) {
     NGInstall(cls, @selector(layoutSubviews), (IMP)NGLayout, (IMP *)&NGOrigLayout, 2);
     NGInstall(cls, @selector(didMoveToWindow), (IMP)NGWindow, (IMP *)&NGOrigWindow, 2);
     NGInstall(cls, @selector(setSelectedItem:), (IMP)NGSelected, (IMP *)&NGOrigSelected, 3);
-    NGInstallChecked(cls, @selector(snapshotViewAfterScreenUpdates:),
-                     (IMP)NGSnapshotView, (IMP *)&NGOrigSnapshot, 3, '@');
-    NGInstallChecked(cls, @selector(resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:),
-                     (IMP)NGResizableSnapshotView, (IMP *)&NGOrigResizableSnapshot, 5, '@');
-    NGInstallChecked(cls, @selector(drawViewHierarchyInRect:afterScreenUpdates:),
-                     (IMP)NGDrawHierarchy, (IMP *)&NGOrigDrawHierarchy, 4, 'B');
-    NGInstallChecked(CALayer.class, @selector(renderInContext:),
-                     (IMP)NGLayerRenderInContext, (IMP *)&NGOrigLayerRender, 3, 'v');
     Class custom = NSClassFromString(@"MMTabBar");
     if (custom && custom != UITabBar.class && [custom isSubclassOfClass:UITabBar.class]) {
         if (class_getMethodImplementation(custom, @selector(layoutSubviews)) != (IMP)NGLayout) {
@@ -695,26 +358,6 @@ static void NGInstallAll(void) {
         if (class_getMethodImplementation(custom, @selector(didMoveToWindow)) != (IMP)NGWindow) {
             NGInstall(custom, @selector(didMoveToWindow), (IMP)NGWindowMM, &NGMMOrigWindow, 2);
         }
-        if (class_getMethodImplementation(custom, @selector(snapshotViewAfterScreenUpdates:)) != (IMP)NGSnapshotView) {
-            NGInstallChecked(custom, @selector(snapshotViewAfterScreenUpdates:),
-                             (IMP)NGSnapshotViewMM, (IMP *)&NGMMOrigSnapshot, 3, '@');
-        }
-        NGInstallChecked(custom, @selector(setHidden:),
-                         (IMP)NGSetHiddenMM, (IMP *)&NGMMOrigSetHidden, 3, 'v');
-        NGInstallChecked(custom, @selector(didMoveToSuperview),
-                         (IMP)NGSuperviewMM, (IMP *)&NGMMOrigDidMoveToSuperview, 2, 'v');
-        SEL addBgSel = NSSelectorFromString(@"addCustomBackground");
-        if (class_getInstanceMethod(custom, addBgSel)) {
-            NGInstallChecked(custom, addBgSel,
-                             (IMP)NGAddCustomBgMM, (IMP *)&NGMMOrigAddCustomBg, 2, 'v');
-        }
-        SEL setBgSel = NSSelectorFromString(@"setTabBarBackgroundColor:useBlur:");
-        if (class_getInstanceMethod(custom, setBgSel)) {
-            NGInstallChecked(custom, setBgSel,
-                             (IMP)NGSetTabBgColorMM, (IMP *)&NGMMOrigSetTabBgColor, 4, 'v');
-        }
-        NGInstallChecked(CALayer.class, @selector(setMask:),
-                         (IMP)NGSetMask, (IMP *)&NGOrigLayerSetMask, 3, 'v');
     }
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }

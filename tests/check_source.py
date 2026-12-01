@@ -20,23 +20,8 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.3.4'
-    host = (ROOT/'Sources/Host.m').read_text()
-    assert 'snapshotViewAfterScreenUpdates:' in host
-    assert 'NGSnapshotViewMM' in host and 'NGSetHiddenMM' in host
-    assert 'NGSuperviewMM' in host and 'NGSetMask' in host and 'NGSetWeChatTabBarBackgroundHidden' in host
-    assert 'resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:' in host
-    assert 'drawViewHierarchyInRect:afterScreenUpdates:' in host
-    assert 'renderInContext:' in host and 'overlayViewForBar:' in host and 'overlayFrameInBar:' in host
-    assert '@"com.netease.cloudmusic"' in host
-    assert '@"NMTabBar"' in host and '@"NMTabBarController"' in host
-    assert '[bar isKindOfClass:cls]' in host and 'NGViewIsInside((UIView *)object, bar)' in host
-    assert '@"buttonsArray"' in host and 'NGValidatedControls(bar, custom, count)' in host
-    assert '@"buttonClicked:"' in host and 'method_getNumberOfArguments(method) == 3' in host
-    assert 'method_getReturnType(method, ret, sizeof(ret))' in host
-    assert 'method_getArgumentType(method, 2, arg, sizeof(arg))' in host
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.2.39'
     for file in [*ROOT.glob('tools/*.py'), *ROOT.glob('tests/*.py')]:
-
         ast.parse(file.read_text(), filename=str(file))
     bridge = (ROOT/'Sources/Bridge.swift').read_text()
     assert 'win.safeAreaInsets.bottom + 5 - 63' in bridge
@@ -94,7 +79,7 @@ def check():
         assert section(tab, '    private let selectionView:', '    /// Native iOS 27 pill') == section(upstream_tab, '    private let selectionView:', '    /// Native iOS 27 pill')
         lens_setup = section(tab, '        var config = TheseusConfiguration.lens', '        let glassView = TheseusView(configuration: config)')
         upstream_lens_setup = section(upstream_tab, '        var config = TheseusConfiguration.lens', '        let glassView = TheseusView(configuration: config)')
-        expected_lens_setup = upstream_lens_setup.replace('config.edgeEffects.rimGlow = 0', 'config.edgeEffects.rimGlow = 0.25').replace('config.edgeEffects.glareIntensity = 0', 'config.edgeEffects.glareIntensity = 0.12').replace('        apply(lensMaterial, activity: 0, to: &config)\n', '        apply(lensMaterial, activity: 0, to: &config)\n        config.blur.radius = ngUseHostPosition ? 0 : config.blur.radius\n')
+        expected_lens_setup = upstream_lens_setup.replace('config.edgeEffects.rimGlow = 0', 'config.edgeEffects.rimGlow = 0.25').replace('config.edgeEffects.glareIntensity = 0', 'config.edgeEffects.glareIntensity = 0.12')
         assert lens_setup == expected_lens_setup
         assert 'config.edgeEffects.rimGlow = 0.25' in lens_setup
         assert 'config.edgeEffects.glareIntensity = 0.12' in lens_setup
@@ -123,11 +108,6 @@ def check():
         assert 'window?.rootViewController?.view' in tab
         assert 'let sourceView = theseusSourceView' in setup and 'glassView.sourceView = sourceView' in setup
         assert 'glassView.ngNonblockingRendering = ngUseHostPosition' in setup
-        hosted_apply = section(tab, '    private func apply(_ material:', '    private func applyLensMaterial()')
-        assert 'if ngUseHostPosition {\n            config.refraction.interiorSharpness = 1.0\n            config.refraction.lensProfile.frost = 0\n        }' in hosted_apply
-        lens_update = section(tab, '    private func applyLensMaterial()', '    private func startLensActivity()')
-        assert 'config.blur.radius = ngUseHostPosition ? 0 : lensBlurRadius' in lens_update
-        assert 'config.blur.radius = ngUseHostPosition ? 0 : config.blur.radius' in setup
         assert 'config.edgeEffects.rimGlow = 0.25' in setup
         assert 'config.edgeEffects.glareIntensity = 0.12' in setup
         assert 'if let bar = ngExcludedBar { glassView.setCaptureExcludedViews([bar]) }' in setup

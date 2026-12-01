@@ -33,7 +33,6 @@ final class Glass {
     var isHidden = true, continuousUpdate = false
     var alpha: CGFloat = 1
     func pauseRendering() { continuousUpdate = false }
-    func ngEndStripCache() {}
 }
 final class Driver { func stop() {} }
 final class LensMorphAnimator {
@@ -58,7 +57,6 @@ struct Item { var ngEnabled = true }
 final class Harness {
     func ngSetSnapshotCapture(_ enabled: Bool) {}
     let ngUseHostPosition = true
-    var ngIsWeChat = false
     var isDragging = false, isCollapsingLens = false, isCommittingDrag = false
     var isUserInteractionEnabled = true, isPillFading = false, flexSpreadStarted = false
     var selectedIndex = 0, hoveredIndex = -1
