@@ -2,7 +2,8 @@
 
 
 def tab(s, rep):
-    s = rep(s, '    private func ngSyncPlatterHold() {\n        if ngUseHostPosition { backgroundGlassView.ngHoldBackdrop(ngHostIsInteracting) }\n    }', '''    private lazy var ngHostedPlatter = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialLight))
+    s = rep(s, '    private func ngSyncPlatterHold() {\n        if ngUseHostPosition { backgroundGlassView.ngHoldBackdrop(ngHostIsInteracting) }\n    }', '''    var ngIsWeChat = false
+    private lazy var ngHostedPlatter = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialLight))
 
     private func ngInstallHostedChrome() {
         // Use one fixed light blur plus an independently tinted surface. The
@@ -150,8 +151,19 @@ def tab(s, rep):
         if window == nil {
             teardownTheseus()''', '''        super.didMoveToWindow()
         if ngUseHostPosition {
-            if window == nil { endDragImmediately() }
-            else { ngApplyHostedAppearance(animated: false) }
+            if window == nil {
+                endDragImmediately()
+            } else {
+                ngApplyHostedAppearance(animated: false)
+                if ngIsWeChat && theseusView == nil {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                        guard let self, self.ngIsWeChat, self.window != nil,
+                              self.theseusView == nil, !self.isDragging, !self.isCollapsingLens else { return }
+                        self.setupTheseus()
+                        self.theseusView?.pauseRendering()
+                    }
+                }
+            }
             return
         }
         if window == nil {
@@ -170,6 +182,10 @@ def tab(s, rep):
             } else { container.addSubview(glassView) }
 ''')
     s = rep(s, '        glassView.resumeRendering()\n', '''        if ngUseHostPosition { contentView.bringSubviewToFront(glassView) }
+        if ngIsWeChat, let sourceView = glassView.sourceView {
+            let strip = convert(bounds, to: sourceView).insetBy(dx: -48, dy: -48)
+            glassView.ngBeginStripCache(region: strip)
+        }
         glassView.resumeRendering()
 ''')
     a = s.index('        glassView.captureWillBegin =')
@@ -205,4 +221,17 @@ def tab(s, rep):
     s = rep(s, '                    if self.isPillFading, !self.selectionView.isHidden {',
             '                    if self.isPillFading, !self.selectionView.isHidden {')
     s = rep(s, '        fadePill(to: 0, spring: Self.pillFadeOutSpring)', '''        fadePill(to: 0, spring: Self.pillFadeOutSpring)''')
+    s = rep(s, '                glassView.pauseRendering()\n', '''                if self.ngIsWeChat { glassView.ngEndStripCache() }
+                glassView.pauseRendering()
+''')
+    s = rep(s, '            glassView.isHidden = true\n            glassView.continuousUpdate = false\n            glassView.pauseRendering()\n', '''            glassView.isHidden = true
+            glassView.continuousUpdate = false
+            if ngIsWeChat { glassView.ngEndStripCache() }
+            glassView.pauseRendering()
+''')
+    s = rep(s, '            glassView.layer.transform = CATransform3DIdentity\n            glassView.continuousUpdate = false\n            glassView.pauseRendering()\n', '''            glassView.layer.transform = CATransform3DIdentity
+            glassView.continuousUpdate = false
+            if ngIsWeChat { glassView.ngEndStripCache() }
+            glassView.pauseRendering()
+''')
     return s

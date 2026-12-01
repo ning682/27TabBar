@@ -70,13 +70,16 @@ private struct TabData: Equatable {
     private var lastSyncFrame: CGRect = .null
     fileprivate var hostOffsetInBar: CGPoint = .zero
     fileprivate var hostSize: CGSize = .zero
+    fileprivate let isWeChat: Bool
 
     init(_ bar: UITabBar) {
         native = bar
+        isWeChat = SystemTabsBridge.isWeChat(bar)
         nativeMask.backgroundColor = UIColor.clear.cgColor
         glass.autoresizingMask = []
         glass.barHeight = 63
         glass.ngUseHostPosition = true
+        glass.ngIsWeChat = isWeChat
         glass.ngActivateNative = { [weak self] index in self?.activate(index) }
     }
 
@@ -167,6 +170,7 @@ private struct TabData: Equatable {
         }
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
+        if isWeChat { NGSetWeChatTabBarBackgroundHidden(bar, true) }
         CATransaction.commit()
     }
 
@@ -213,6 +217,7 @@ private struct TabData: Equatable {
         CATransaction.setDisableActions(true)
         nativeMask.frame = bar.bounds
         bar.layer.mask = nativeMask
+        if isWeChat { NGSetWeChatTabBarBackgroundHidden(bar, true) }
         glass.alpha = 1
         CATransaction.commit()
         glass.isUserInteractionEnabled = true
@@ -233,6 +238,7 @@ private struct TabData: Equatable {
         CATransaction.setDisableActions(true)
         nativeMask.frame = bar.bounds
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
+        if isWeChat { NGSetWeChatTabBarBackgroundHidden(bar, true) }
         let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
         let target = targetFrame(for: bar)
         let offscreen: Bool
@@ -266,15 +272,19 @@ private struct TabData: Equatable {
 
     func detach() {
         generation &+= 1
+        isPresented = false
         timer?.invalidate()
         timer = nil
         stopPresentationTracking()
         glass.ngGlassDidPresent = nil
-        if let bar = native, bar.layer.mask === nativeMask {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            bar.layer.mask = nil
-            CATransaction.commit()
+        if let bar = native {
+            if isWeChat { NGSetWeChatTabBarBackgroundHidden(bar, false) }
+            if bar.layer.mask === nativeMask {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                bar.layer.mask = nil
+                CATransaction.commit()
+            }
         }
         glass.removeFromSuperview()
     }
@@ -463,6 +473,21 @@ private struct TabData: Equatable {
         state.apply(tabs, index: index, bar: bar, frame: frame)
     }
 
+    static func isWeChat(_ bar: UITabBar) -> Bool {
+        guard let cls = NSClassFromString("MMTabBar") else { return false }
+        return bar.isKind(of: cls)
+    }
+
+    @objc(syncBar:) static func sync(_ bar: UITabBar) {
+        guard Thread.isMainThread, !NGSystemTabIsCapturing() else { return }
+        states.object(forKey: bar)?.preserveReplacement(bar)
+    }
+
+    @objc(maskForBar:) static func mask(for bar: UITabBar) -> CALayer? {
+        guard let state = states.object(forKey: bar), state.isPresented else { return nil }
+        return state.nativeMask
+    }
+
     @objc(usesOverlay:) static func usesOverlay(_ bar: UITabBar) -> Bool {
         guard let state = states.object(forKey: bar) else { return false }
         return state.glass.superview != nil && bar.layer.mask === state.nativeMask
@@ -471,7 +496,7 @@ private struct TabData: Equatable {
     @objc(overlayViewForBar:) static func overlayView(for bar: UITabBar) -> UIView? {
         guard let state = states.object(forKey: bar),
               state.isPresented,
-              state.glass.superview != nil else { return nil }
+              state.isWeChat || state.glass.superview != nil else { return nil }
         if bar.layer.mask !== state.nativeMask {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -479,6 +504,7 @@ private struct TabData: Equatable {
             bar.layer.mask = state.nativeMask
             CATransaction.commit()
         }
+        if state.isWeChat { NGSetWeChatTabBarBackgroundHidden(bar, true) }
         return state.glass
     }
 

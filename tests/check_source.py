@@ -20,10 +20,11 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.3.2'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.3.3'
     host = (ROOT/'Sources/Host.m').read_text()
     assert 'snapshotViewAfterScreenUpdates:' in host
     assert 'NGSnapshotViewMM' in host and 'NGSetHiddenMM' in host
+    assert 'NGSuperviewMM' in host and 'NGSetMask' in host and 'NGSetWeChatTabBarBackgroundHidden' in host
     assert 'resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:' in host
     assert 'drawViewHierarchyInRect:afterScreenUpdates:' in host
     assert 'renderInContext:' in host and 'overlayViewForBar:' in host and 'overlayFrameInBar:' in host

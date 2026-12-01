@@ -11,6 +11,7 @@ BOOL NGActivateSystemTabControl(UITabBar *bar, UIView *control, NSInteger index)
 void NGSystemTabCaptureBegin(void);
 void NGSystemTabCaptureEnd(void);
 BOOL NGSystemTabIsCapturing(void);
+void NGSetWeChatTabBarBackgroundHidden(UITabBar *bar, BOOL hidden);
 void NGSystemTabNote(NSString *reason, UITabBar * _Nullable bar);
 NSString * _Nullable NGTabResourceBundlePath(void);
 NS_ASSUME_NONNULL_END

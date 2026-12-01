@@ -10,9 +10,11 @@
 // generated Swift header into the bridging header's own module.
 @interface NGSystemTabsBridge : NSObject
 + (void)update:(UITabBar *)bar;
++ (void)syncBar:(UITabBar *)bar;
 + (void)detach:(UITabBar *)bar;
 + (void)suspend:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
++ (CALayer *)maskForBar:(UITabBar *)bar;
 + (UIView *)overlayViewForBar:(UITabBar *)bar;
 + (CGRect)overlayFrameInBar:(UITabBar *)bar;
 @end
@@ -505,11 +507,97 @@ static UIView *NGSnapshotViewMM(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
     return NGMMOrigSnapshot ? NGMMOrigSnapshot(bar, cmd, afterUpdates) : nil;
 }
 
+static BOOL NGIsWeChatTabBar(UITabBar *bar) {
+    Class cls = NSClassFromString(@"MMTabBar");
+    return cls && [bar isKindOfClass:cls];
+}
+
+static BOOL NGIsTabButtonView(UIView *view) {
+    Class uiBtn = NSClassFromString(@"UITabBarButton");
+    if (uiBtn && [view isKindOfClass:uiBtn]) return YES;
+    Class mmItem = NSClassFromString(@"MMTabBarItemView");
+    if (mmItem && [view isKindOfClass:mmItem]) return YES;
+    Class mmMain = NSClassFromString(@"MMMainTabBarItemView");
+    if (mmMain && [view isKindOfClass:mmMain]) return YES;
+    return NO;
+}
+
+static BOOL NGViewContainsTabButton(UIView *view, NSUInteger depth) {
+    if (NGIsTabButtonView(view)) return YES;
+    if (depth >= 3) return NO;
+    for (UIView *sub in view.subviews) {
+        if (NGViewContainsTabButton(sub, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+void NGSetWeChatTabBarBackgroundHidden(UITabBar *bar, BOOL hidden) {
+    if (!NSThread.isMainThread || !bar || !NGIsWeChatTabBar(bar)) return;
+    CGFloat targetAlpha = hidden ? 0.0 : 1.0;
+    SEL bgSel = NSSelectorFromString(@"backgroundView");
+    if ([bar respondsToSelector:bgSel]) {
+        UIView *bg = ((UIView *(*)(id, SEL))objc_msgSend)(bar, bgSel);
+        if ([bg isKindOfClass:UIView.class]) {
+            if (bg.alpha != targetAlpha) bg.alpha = targetAlpha;
+            if (bg.hidden != hidden) bg.hidden = hidden;
+        }
+    }
+    for (UIView *sub in bar.subviews) {
+        if (NGViewContainsTabButton(sub, 0)) continue;
+        if (sub.alpha != targetAlpha) sub.alpha = targetAlpha;
+    }
+}
+
 static void NGSetHiddenMM(UITabBar *bar, SEL cmd, BOOL hidden) {
     if (NGMMOrigSetHidden) NGMMOrigSetHidden(bar, cmd, hidden);
     if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) {
+        [NGSystemTabsBridge syncBar:bar];
         [NGSystemTabsBridge update:bar];
     }
+}
+
+typedef void (*NGVoidIMP)(UITabBar *, SEL);
+typedef void (*NGSetBgColorIMP)(UITabBar *, SEL, UIColor *, BOOL);
+typedef void (*NGSetMaskIMP)(CALayer *, SEL, CALayer *);
+
+static NGVoidIMP NGMMOrigDidMoveToSuperview;
+static NGVoidIMP NGMMOrigAddCustomBg;
+static NGSetBgColorIMP NGMMOrigSetTabBgColor;
+static NGSetMaskIMP NGOrigLayerSetMask;
+
+static void NGSuperviewMM(UITabBar *bar, SEL cmd) {
+    if (NGMMOrigDidMoveToSuperview) NGMMOrigDidMoveToSuperview(bar, cmd);
+    if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) {
+        [NGSystemTabsBridge syncBar:bar];
+    }
+}
+
+static void NGAddCustomBgMM(UITabBar *bar, SEL cmd) {
+    if (NGMMOrigAddCustomBg) NGMMOrigAddCustomBg(bar, cmd);
+    if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) {
+        [NGSystemTabsBridge syncBar:bar];
+    }
+}
+
+static void NGSetTabBgColorMM(UITabBar *bar, SEL cmd, UIColor *color, BOOL useBlur) {
+    if (NGMMOrigSetTabBgColor) NGMMOrigSetTabBgColor(bar, cmd, color, useBlur);
+    if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) {
+        [NGSystemTabsBridge syncBar:bar];
+    }
+}
+
+static void NGSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
+    if (NSThread.isMainThread) {
+        id delegate = layer.delegate;
+        if (delegate && [delegate isKindOfClass:UITabBar.class] && NGIsWeChatTabBar((UITabBar *)delegate)) {
+            CALayer *expected = [NGSystemTabsBridge maskForBar:(UITabBar *)delegate];
+            if (expected && mask != expected) {
+                NGOrigLayerSetMask(layer, cmd, expected);
+                return;
+            }
+        }
+    }
+    NGOrigLayerSetMask(layer, cmd, mask);
 }
 
 static UIView *NGResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets) {
@@ -611,6 +699,20 @@ static void NGInstallAll(void) {
         }
         NGInstallChecked(custom, @selector(setHidden:),
                          (IMP)NGSetHiddenMM, (IMP *)&NGMMOrigSetHidden, 3, 'v');
+        NGInstallChecked(custom, @selector(didMoveToSuperview),
+                         (IMP)NGSuperviewMM, (IMP *)&NGMMOrigDidMoveToSuperview, 2, 'v');
+        SEL addBgSel = NSSelectorFromString(@"addCustomBackground");
+        if (class_getInstanceMethod(custom, addBgSel)) {
+            NGInstallChecked(custom, addBgSel,
+                             (IMP)NGAddCustomBgMM, (IMP *)&NGMMOrigAddCustomBg, 2, 'v');
+        }
+        SEL setBgSel = NSSelectorFromString(@"setTabBarBackgroundColor:useBlur:");
+        if (class_getInstanceMethod(custom, setBgSel)) {
+            NGInstallChecked(custom, setBgSel,
+                             (IMP)NGSetTabBgColorMM, (IMP *)&NGMMOrigSetTabBgColor, 4, 'v');
+        }
+        NGInstallChecked(CALayer.class, @selector(setMask:),
+                         (IMP)NGSetMask, (IMP *)&NGOrigLayerSetMask, 3, 'v');
     }
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }

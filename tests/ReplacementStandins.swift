@@ -77,6 +77,7 @@ struct TheseusTabBarItem {
 class TheseusTabBar: UIView {
     weak var ngExcludedBar: UITabBar?
     var ngUseHostPosition = false; var ngHostFrame = CGRect.zero
+    var ngIsWeChat = false
     var ngGlassDidPresent: (() -> Void)?; var ngActivateNative: ((Int) -> Int?)?
     var items: [TheseusTabBarItem] = []; var selectedIndex = 0
     var barHeight: CGFloat = 63; var preferredItemWidth: CGFloat = 66
@@ -132,3 +133,4 @@ func NGActivateSystemTabControl(_ bar: UITabBar, _ control: UIView, _ index: Int
 }
 func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}
 func NGSystemTabIsCapturing() -> Bool { false }
+func NGSetWeChatTabBarBackgroundHidden(_ bar: UITabBar, _ hidden: Bool) {}
