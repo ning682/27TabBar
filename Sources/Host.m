@@ -14,6 +14,7 @@
 + (void)suspend:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
 + (UIView *)overlayViewForBar:(UITabBar *)bar;
++ (CGRect)overlayFrameInBar:(UITabBar *)bar;
 @end
 
 typedef UIView *(*NGHitIMP)(UITabBar *, SEL, CGPoint, UIEvent *);
@@ -421,6 +422,10 @@ static UIView *NGOverlayForBar(UITabBar *bar) {
 }
 
 static CGRect NGOverlayRectInBar(UITabBar *bar, UIView *glass) {
+    CGRect saved = [NGSystemTabsBridge overlayFrameInBar:bar];
+    if (!CGRectIsNull(saved) && saved.size.width > 0 && saved.size.height > 0) {
+        return saved;
+    }
     if (glass.superview && glass.superview == bar.superview) {
         return CGRectOffset(glass.frame, -bar.frame.origin.x, -bar.frame.origin.y);
     }
@@ -436,20 +441,43 @@ typedef UIView *(*NGSnapshotIMP)(UITabBar *, SEL, BOOL);
 typedef UIView *(*NGResizableSnapshotIMP)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets);
 typedef BOOL (*NGDrawHierarchyIMP)(UITabBar *, SEL, CGRect, BOOL);
 typedef void (*NGLayerRenderIMP)(CALayer *, SEL, CGContextRef);
+typedef void (*NGSetHiddenIMP)(UITabBar *, SEL, BOOL);
 
 static NGSnapshotIMP NGOrigSnapshot;
 static NGResizableSnapshotIMP NGOrigResizableSnapshot;
 static NGDrawHierarchyIMP NGOrigDrawHierarchy;
 static NGLayerRenderIMP NGOrigLayerRender;
+static NGSnapshotIMP NGMMOrigSnapshot;
+static NGSetHiddenIMP NGMMOrigSetHidden;
 
-static UIView *NGBuildOverlaySnapshot(UITabBar *bar, UIView *glass, CGRect cropRect, BOOL afterUpdates) {
-    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, cropRect.size.width, cropRect.size.height)];
+static UIView *NGBuildOverlaySnapshot(UITabBar *bar, UIView *glass, CGRect containerFrame, CGRect cropRect, BOOL afterUpdates) {
+    UIView *container = [[UIView alloc] initWithFrame:containerFrame];
     container.backgroundColor = UIColor.clearColor;
     container.opaque = NO;
     container.clipsToBounds = NO;
-    if (!NGOverlayVisibleForSnapshot(glass)) return container;
+    if (!glass || glass.bounds.size.width <= 0 || glass.bounds.size.height <= 0) return container;
     NGInTabSnapshot = YES;
-    UIView *snap = [glass snapshotViewAfterScreenUpdates:afterUpdates];
+    UIView *snap = nil;
+    if (!glass.hidden && glass.alpha > 0.01 && glass.window) {
+        snap = [glass snapshotViewAfterScreenUpdates:afterUpdates];
+        if (!snap && !afterUpdates) {
+            snap = [glass snapshotViewAfterScreenUpdates:YES];
+        }
+    } else {
+        BOOL wasHidden = glass.hidden;
+        CGFloat oldAlpha = glass.alpha;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        glass.hidden = NO;
+        glass.alpha = 1.0;
+        [CATransaction commit];
+        snap = [glass snapshotViewAfterScreenUpdates:YES];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        glass.hidden = wasHidden;
+        glass.alpha = oldAlpha;
+        [CATransaction commit];
+    }
     if (snap) {
         CGRect rel = NGOverlayRectInBar(bar, glass);
         snap.frame = CGRectOffset(rel, -cropRect.origin.x, -cropRect.origin.y);
@@ -461,13 +489,34 @@ static UIView *NGBuildOverlaySnapshot(UITabBar *bar, UIView *glass, CGRect cropR
 
 static UIView *NGSnapshotView(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
     UIView *glass = NGOverlayForBar(bar);
-    if (glass) return NGBuildOverlaySnapshot(bar, glass, bar.bounds, afterUpdates);
+    if (glass) {
+        return NGBuildOverlaySnapshot(bar, glass, CGRectMake(0, 0, bar.bounds.size.width, bar.bounds.size.height), bar.bounds, afterUpdates);
+    }
     return NGOrigSnapshot(bar, cmd, afterUpdates);
+}
+
+static UIView *NGSnapshotViewMM(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
+    UIView *glass = NGOverlayForBar(bar);
+    if (glass) {
+        // WeChat's MMTabBar -snapshotViewAfterScreenUpdates: sets the returned
+        // container's frame to self.frame (not bounds). Match that contract.
+        return NGBuildOverlaySnapshot(bar, glass, bar.frame, bar.bounds, afterUpdates);
+    }
+    return NGMMOrigSnapshot ? NGMMOrigSnapshot(bar, cmd, afterUpdates) : nil;
+}
+
+static void NGSetHiddenMM(UITabBar *bar, SEL cmd, BOOL hidden) {
+    if (NGMMOrigSetHidden) NGMMOrigSetHidden(bar, cmd, hidden);
+    if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) {
+        [NGSystemTabsBridge update:bar];
+    }
 }
 
 static UIView *NGResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets) {
     UIView *glass = NGOverlayForBar(bar);
-    if (glass) return NGBuildOverlaySnapshot(bar, glass, rect, afterUpdates);
+    if (glass) {
+        return NGBuildOverlaySnapshot(bar, glass, CGRectMake(0, 0, rect.size.width, rect.size.height), rect, afterUpdates);
+    }
     return NGOrigResizableSnapshot(bar, cmd, rect, afterUpdates, capInsets);
 }
 
@@ -556,6 +605,12 @@ static void NGInstallAll(void) {
         if (class_getMethodImplementation(custom, @selector(didMoveToWindow)) != (IMP)NGWindow) {
             NGInstall(custom, @selector(didMoveToWindow), (IMP)NGWindowMM, &NGMMOrigWindow, 2);
         }
+        if (class_getMethodImplementation(custom, @selector(snapshotViewAfterScreenUpdates:)) != (IMP)NGSnapshotView) {
+            NGInstallChecked(custom, @selector(snapshotViewAfterScreenUpdates:),
+                             (IMP)NGSnapshotViewMM, (IMP *)&NGMMOrigSnapshot, 3, '@');
+        }
+        NGInstallChecked(custom, @selector(setHidden:),
+                         (IMP)NGSetHiddenMM, (IMP *)&NGMMOrigSetHidden, 3, 'v');
     }
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }

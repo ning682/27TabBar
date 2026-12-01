@@ -68,8 +68,8 @@ private struct TabData: Equatable {
     private var presentationLink: CADisplayLink?
     private var presentationTicker: SystemTabsPresentationTicker?
     private var lastSyncFrame: CGRect = .null
-    private var hostOffsetInBar: CGPoint = .zero
-    private var hostSize: CGSize = .zero
+    fileprivate var hostOffsetInBar: CGPoint = .zero
+    fileprivate var hostSize: CGSize = .zero
 
     init(_ bar: UITabBar) {
         native = bar
@@ -470,8 +470,21 @@ private struct TabData: Equatable {
 
     @objc(overlayViewForBar:) static func overlayView(for bar: UITabBar) -> UIView? {
         guard let state = states.object(forKey: bar),
-              state.glass.superview != nil,
-              bar.layer.mask === state.nativeMask else { return nil }
+              state.isPresented,
+              state.glass.superview != nil else { return nil }
+        if bar.layer.mask !== state.nativeMask {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            state.nativeMask.frame = bar.bounds
+            bar.layer.mask = state.nativeMask
+            CATransaction.commit()
+        }
         return state.glass
+    }
+
+    @objc(overlayFrameInBar:) static func overlayFrame(in bar: UITabBar) -> CGRect {
+        guard let state = states.object(forKey: bar),
+              state.hostSize.width > 0, state.hostSize.height > 0 else { return .null }
+        return CGRect(origin: state.hostOffsetInBar, size: state.hostSize)
     }
 }
