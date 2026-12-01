@@ -134,8 +134,13 @@ def tabbar(s):
         config.edgeEffects.glareIntensity = 0.12
 ''')
     s = replace(s, '        material.apply(to: &config, isDark: isDarkAppearance, activity: activity)\n', '''        material.apply(to: &config, isDark: isDarkAppearance, activity: activity)
-        if ngUseHostPosition { config.refraction.interiorSharpness = min(config.refraction.interiorSharpness, 0.82) }
+        if ngUseHostPosition {
+            config.refraction.interiorSharpness = 1.0
+            config.refraction.lensProfile.frost = 0
+        }
 ''')
+    s = replace(s, '        config.blur.radius = lensBlurRadius\n', '        config.blur.radius = ngUseHostPosition ? 0 : lensBlurRadius\n')
+    s = replace(s, '        apply(lensMaterial, activity: 0, to: &config)\n\n        let glassView', '        apply(lensMaterial, activity: 0, to: &config)\n        config.blur.radius = ngUseHostPosition ? 0 : config.blur.radius\n\n        let glassView')
     s = replace(s, '        glassView.sourceView = sourceView\n        glassView.isHidden', '''        glassView.sourceView = sourceView
         glassView.ngNonblockingRendering = ngUseHostPosition
         glassView.ngCaptureScale = ngUseHostPosition ? 0.5 : 1

@@ -20,7 +20,7 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.2.40'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.3'
     host = (ROOT/'Sources/Host.m').read_text()
     assert '@"com.netease.cloudmusic"' in host
     assert '@"NMTabBar"' in host and '@"NMTabBarController"' in host
@@ -88,7 +88,7 @@ def check():
         assert section(tab, '    private let selectionView:', '    /// Native iOS 27 pill') == section(upstream_tab, '    private let selectionView:', '    /// Native iOS 27 pill')
         lens_setup = section(tab, '        var config = TheseusConfiguration.lens', '        let glassView = TheseusView(configuration: config)')
         upstream_lens_setup = section(upstream_tab, '        var config = TheseusConfiguration.lens', '        let glassView = TheseusView(configuration: config)')
-        expected_lens_setup = upstream_lens_setup.replace('config.edgeEffects.rimGlow = 0', 'config.edgeEffects.rimGlow = 0.25').replace('config.edgeEffects.glareIntensity = 0', 'config.edgeEffects.glareIntensity = 0.12')
+        expected_lens_setup = upstream_lens_setup.replace('config.edgeEffects.rimGlow = 0', 'config.edgeEffects.rimGlow = 0.25').replace('config.edgeEffects.glareIntensity = 0', 'config.edgeEffects.glareIntensity = 0.12').replace('        apply(lensMaterial, activity: 0, to: &config)\n', '        apply(lensMaterial, activity: 0, to: &config)\n        config.blur.radius = ngUseHostPosition ? 0 : config.blur.radius\n')
         assert lens_setup == expected_lens_setup
         assert 'config.edgeEffects.rimGlow = 0.25' in lens_setup
         assert 'config.edgeEffects.glareIntensity = 0.12' in lens_setup
@@ -117,6 +117,11 @@ def check():
         assert 'window?.rootViewController?.view' in tab
         assert 'let sourceView = theseusSourceView' in setup and 'glassView.sourceView = sourceView' in setup
         assert 'glassView.ngNonblockingRendering = ngUseHostPosition' in setup
+        hosted_apply = section(tab, '    private func apply(_ material:', '    private func applyLensMaterial()')
+        assert 'if ngUseHostPosition {\n            config.refraction.interiorSharpness = 1.0\n            config.refraction.lensProfile.frost = 0\n        }' in hosted_apply
+        lens_update = section(tab, '    private func applyLensMaterial()', '    private func startLensActivity()')
+        assert 'config.blur.radius = ngUseHostPosition ? 0 : lensBlurRadius' in lens_update
+        assert 'config.blur.radius = ngUseHostPosition ? 0 : config.blur.radius' in setup
         assert 'config.edgeEffects.rimGlow = 0.25' in setup
         assert 'config.edgeEffects.glareIntensity = 0.12' in setup
         assert 'if let bar = ngExcludedBar { glassView.setCaptureExcludedViews([bar]) }' in setup
