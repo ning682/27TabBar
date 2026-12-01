@@ -68,6 +68,9 @@ private struct TabData: Equatable {
     private var presentationLink: CADisplayLink?
     private var presentationTicker: SystemTabsPresentationTicker?
     private var lastSyncFrame: CGRect = .null
+    private var barHiddenSince: CFTimeInterval?
+    private var lastPresentedOrigin: CGPoint?
+    private var lastPresentedAt: CFTimeInterval?
 
     init(_ bar: UITabBar) {
         native = bar
@@ -104,6 +107,13 @@ private struct TabData: Equatable {
         lastSyncFrame = .null
     }
 
+    private func ngTreeSnapshot(_ parent: UIView) -> String {
+        parent.subviews.suffix(7).map { view in
+            let name = NSStringFromClass(type(of: view))
+            return "\(name)[\(Int(view.frame.minX)),\(Int(view.frame.minY)) \(Int(view.frame.width))x\(Int(view.frame.height)) h\(view.isHidden ? 1 : 0) a\(String(format: "%.2f", Double(view.alpha)))]"
+        }.joined(separator: " ")
+    }
+
     fileprivate func syncPresentation() {
         guard let bar = native, let parent = bar.superview, glass.superview === parent,
               let win = bar.window else {
@@ -122,16 +132,52 @@ private struct TabData: Equatable {
         let target = glass.ngHostFrame.offsetBy(dx: origin.x - model.frame.minX,
                                                 dy: origin.y - model.frame.minY)
         let targetInWindow = parent.convert(target, to: win)
-        let hidden = bar.isHidden || bar.isCustomizing || opacity <= 0.005 || !win.bounds.intersects(targetInWindow)
+        let mmClass = NSClassFromString("MMTabBar")
+        let weChat = mmClass.map { bar.isKind(of: $0) } ?? false
+
+        // WeChat hides the real bar for ~180 ms in the middle of a pop while it
+        // slides a copy of the bar in from the left. Hiding our glass on that
+        // flag leaves an empty strip, then the bar pops back in — the flash the
+        // user sees. Keep following for a short grace window instead; the
+        // chat page case still hides because there the bar stays hidden.
+        let now = CACurrentMediaTime()
+        let previousOrigin = lastPresentedOrigin
+        let previousAt = lastPresentedAt
+        lastPresentedOrigin = origin
+        lastPresentedAt = now
+        // Only a bar that is actually travelling (pop/push) gets the grace
+        // window. A bar that simply sits hidden on the chat page stays hidden.
+        let movingNow: Bool = {
+            guard let previousOrigin, let previousAt, now - previousAt < 0.25 else { return false }
+            return abs(previousOrigin.x - origin.x) > 0.4 || abs(previousOrigin.y - origin.y) > 0.4
+        }()
+        if bar.isHidden {
+            if barHiddenSince == nil {
+                barHiddenSince = now
+                if weChat {
+                    NGSystemTabTrace("diag-bar-hidden", bar,
+                                     "parent=" + ngTreeSnapshot(parent) + " || win=" + ngTreeSnapshot(win))
+                }
+            }
+        } else {
+            barHiddenSince = nil
+        }
+        let hiddenFor = barHiddenSince.map { now - $0 } ?? 0
+        let graceWhileHidden = weChat && hiddenFor < 0.35 && movingNow
+        let hidden = bar.isCustomizing || opacity <= 0.005
+            || (!win.bounds.intersects(targetInWindow) && !graceWhileHidden)
+            || (bar.isHidden && !graceWhileHidden)
         if glass.isHidden != hidden {
             glass.isHidden = hidden
             NGSystemTabTrace(hidden ? "diag-glass-hide" : "diag-glass-show", bar,
-                             String(format: "hidden=%d barHidden=%d alpha=%.2f sameParent=%d target=%.1f,%.1f %.1fx%.1f maskOurs=%d",
+                             String(format: "hidden=%d barHidden=%d alpha=%.2f sameParent=%d target=%.1f,%.1f %.1fx%.1f maskOurs=%d hiddenFor=%.0fms",
                                     hidden ? 1 : 0, bar.isHidden ? 1 : 0, Double(opacity),
                                     glass.superview === parent ? 1 : 0,
                                     Double(targetInWindow.origin.x), Double(targetInWindow.origin.y),
                                     Double(targetInWindow.size.width), Double(targetInWindow.size.height),
-                                    bar.layer.mask === nativeMask ? 1 : 0))
+                                    bar.layer.mask === nativeMask ? 1 : 0,
+                                    Double(hiddenFor * 1000))
+                             + " tree=" + ngTreeSnapshot(parent))
         }
         if !hidden {
             if glass.alpha != opacity { glass.alpha = opacity }

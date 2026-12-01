@@ -358,6 +358,51 @@ static BOOL NGIsWeChatBar(UITabBar *bar) {
     return cls && [bar isKindOfClass:cls];
 }
 
+// ---- Diagnosis only: who copies or re-masks the bar ----
+static IMP NGOrigLayerRender;
+static IMP NGOrigSnapshotRequest;
+static IMP NGOrigResizableSnapshotRequest;
+
+static void NGRenderLog(CALayer *layer, SEL cmd, CGContextRef ctx) {
+    id owner = layer.delegate;
+    if ([owner isKindOfClass:UITabBar.class] && NGIsWeChatBar((UITabBar *)owner)) {
+        NGSystemTabTrace(@"diag-render", (UITabBar *)owner, @"layer render requested");
+    }
+    if (NGOrigLayerRender) ((void (*)(id, SEL, CGContextRef))NGOrigLayerRender)(layer, cmd, ctx);
+}
+
+static id NGSnapshotRequestLog(UIView *view, SEL cmd, BOOL afterUpdates) {
+    UITabBar *owner = [view isKindOfClass:UITabBar.class] ? (UITabBar *)view : nil;
+    if (!owner) {
+        for (UIView *p = view.superview; p; p = p.superview) {
+            if ([p isKindOfClass:UITabBar.class]) { owner = (UITabBar *)p; break; }
+        }
+    }
+    if (owner && NGIsWeChatBar(owner)) {
+        NGSystemTabTrace(@"diag-snapshot", owner,
+                         [NSString stringWithFormat:@"source=%@ after=%d", NSStringFromClass(object_getClass(view)), afterUpdates]);
+    }
+    return NGOrigSnapshotRequest ? ((id (*)(id, SEL, BOOL))NGOrigSnapshotRequest)(view, cmd, afterUpdates) : nil;
+}
+
+static UIView *NGResizableSnapshotRequestLog(UIView *view, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets insets) {
+    UITabBar *owner = [view isKindOfClass:UITabBar.class] ? (UITabBar *)view : nil;
+    if (!owner) {
+        for (UIView *p = view.superview; p; p = p.superview) {
+            if ([p isKindOfClass:UITabBar.class]) { owner = (UITabBar *)p; break; }
+        }
+    }
+    if (owner && NGIsWeChatBar(owner)) {
+        NGSystemTabTrace(@"diag-snapshot-rect", owner,
+                         [NSString stringWithFormat:@"source=%@ rect=%.0f,%.0f %.0fx%.0f", NSStringFromClass(object_getClass(view)),
+                          rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]);
+    }
+    if (NGOrigResizableSnapshotRequest) {
+        return ((id (*)(id, SEL, CGRect, BOOL, UIEdgeInsets))NGOrigResizableSnapshotRequest)(view, cmd, rect, afterUpdates, insets);
+    }
+    return nil;
+}
+
 static IMP NGMMOrigSetHiddenLog;
 static IMP NGMMOrigSetFrameLog;
 static IMP NGMMOrigMovedToSuperview;
@@ -382,6 +427,21 @@ static void NGMovedToSuperviewLog(UITabBar *bar, SEL cmd) {
         NGSystemTabTrace(@"diag-superview", bar, [NSString stringWithFormat:@"parent=%@ alpha=%.2f",
                                                  parent ? NSStringFromClass(object_getClass(parent)) : @"nil",
                                                  bar.alpha]);
+    }
+}
+
+static void NGInstallAnyReturning(Class cls, SEL sel, IMP replacement, IMP *original, unsigned expectedArgs, char expectedReturn) {
+    Method method = class_getInstanceMethod(cls, sel);
+    if (!method || *original) return;
+    if (method_getNumberOfArguments(method) != expectedArgs) return;
+    char ret[8] = {0};
+    method_getReturnType(method, ret, sizeof(ret));
+    if (ret[0] != expectedReturn) return;
+    IMP impl = method_getImplementation(method);
+    if (!impl || impl == replacement) return;
+    *original = impl;
+    if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
+        *original = method_setImplementation(method, replacement);
     }
 }
 
@@ -440,6 +500,9 @@ static void NGInstallAll(void) {
         NGInstallAny(custom, @selector(setHidden:), (IMP)NGSetHiddenLog, &NGMMOrigSetHiddenLog, 3);
         NGInstallAny(custom, NSSelectorFromString(@"setFrame:"), (IMP)NGSetFrameLog, &NGMMOrigSetFrameLog, 3);
         NGInstallAny(custom, @selector(didMoveToSuperview), (IMP)NGMovedToSuperviewLog, &NGMMOrigMovedToSuperview, 2);
+        NGInstallAnyReturning(CALayer.class, NSSelectorFromString(@"renderInContext:"), (IMP)NGRenderLog, &NGOrigLayerRender, 3, 'v');
+        NGInstallAnyReturning(custom, @selector(snapshotViewAfterScreenUpdates:), (IMP)NGSnapshotRequestLog, &NGOrigSnapshotRequest, 3, '@');
+        NGInstallAnyReturning(custom, @selector(resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:), (IMP)NGResizableSnapshotRequestLog, &NGOrigResizableSnapshotRequest, 5, '@');
     }
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
