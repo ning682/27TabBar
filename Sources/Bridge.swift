@@ -70,7 +70,7 @@ private struct TabData: Equatable {
     private var lastSyncFrame: CGRect = .null
     private var barHiddenSince: CFTimeInterval?
     private var lastGoodFrame: CGRect = .null
-    private var hostAnchor: CGPoint?
+    fileprivate var hostAnchor: CGPoint?
     private var lastParkedAt: CFTimeInterval?
     private var lastPresentedOrigin: CGPoint?
     private var lastPresentedAt: CFTimeInterval?
