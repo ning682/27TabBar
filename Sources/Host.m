@@ -380,7 +380,14 @@ static id NGSnapshotRequestLog(UIView *view, SEL cmd, BOOL afterUpdates) {
     }
     if (owner && NGIsWeChatBar(owner)) {
         NGSystemTabTrace(@"diag-snapshot", owner,
-                         [NSString stringWithFormat:@"source=%@ after=%d", NSStringFromClass(object_getClass(view)), afterUpdates]);
+                         [NSString stringWithFormat:@"source=%@ after=%d blanked", NSStringFromClass(object_getClass(view)), afterUpdates]);
+        // WeChat builds its own copy of the bar for the push/pop animation with
+        // a layer render, which ignores the bar's mask and leaks the native bar
+        // into the transition. Hand back a transparent stand-in of the same size.
+        UIView *blank = [[UIView alloc] initWithFrame:view.bounds];
+        blank.backgroundColor = UIColor.clearColor;
+        blank.userInteractionEnabled = NO;
+        return blank;
     }
     return NGOrigSnapshotRequest ? ((id (*)(id, SEL, BOOL))NGOrigSnapshotRequest)(view, cmd, afterUpdates) : nil;
 }

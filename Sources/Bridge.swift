@@ -69,6 +69,7 @@ private struct TabData: Equatable {
     private var presentationTicker: SystemTabsPresentationTicker?
     private var lastSyncFrame: CGRect = .null
     private var barHiddenSince: CFTimeInterval?
+    private var lastGoodFrame: CGRect = .null
     private var lastPresentedOrigin: CGPoint?
     private var lastPresentedAt: CFTimeInterval?
 
@@ -135,22 +136,12 @@ private struct TabData: Equatable {
         let mmClass = NSClassFromString("MMTabBar")
         let weChat = mmClass.map { bar.isKind(of: $0) } ?? false
 
-        // WeChat hides the real bar for ~180 ms in the middle of a pop while it
-        // slides a copy of the bar in from the left. Hiding our glass on that
-        // flag leaves an empty strip, then the bar pops back in — the flash the
-        // user sees. Keep following for a short grace window instead; the
-        // chat page case still hides because there the bar stays hidden.
+        // WeChat hides the real bar for a moment in the middle of push/pop and
+        // animates its own snapshot of the bar instead. Collapsing our glass on
+        // that flag is exactly what made the native bar show first and ours
+        // second. Keep our bar alive for a short grace window; a bar that stays
+        // hidden (chat page) still collapses.
         let now = ProcessInfo.processInfo.systemUptime
-        let previousOrigin = lastPresentedOrigin
-        let previousAt = lastPresentedAt
-        lastPresentedOrigin = origin
-        lastPresentedAt = now
-        // Only a bar that is actually travelling (pop/push) gets the grace
-        // window. A bar that simply sits hidden on the chat page stays hidden.
-        let movingNow: Bool = {
-            guard let previousOrigin, let previousAt, now - previousAt < 0.25 else { return false }
-            return abs(previousOrigin.x - origin.x) > 0.4 || abs(previousOrigin.y - origin.y) > 0.4
-        }()
         if bar.isHidden {
             if barHiddenSince == nil {
                 barHiddenSince = now
@@ -163,10 +154,10 @@ private struct TabData: Equatable {
             barHiddenSince = nil
         }
         let hiddenFor = barHiddenSince.map { now - $0 } ?? 0
-        let graceWhileHidden = weChat && hiddenFor < 0.35 && movingNow
-        let hidden = bar.isCustomizing || opacity <= 0.005
-            || (!win.bounds.intersects(targetInWindow) && !graceWhileHidden)
-            || (bar.isHidden && !graceWhileHidden)
+        let graceWhileHidden = weChat && hiddenFor < 0.4
+        let offscreen = !win.bounds.intersects(targetInWindow)
+        var hidden = bar.isCustomizing || opacity <= 0.005 || (bar.isHidden && !graceWhileHidden)
+        if !hidden && offscreen { hidden = !graceWhileHidden }
         if glass.isHidden != hidden {
             glass.isHidden = hidden
             NGSystemTabTrace(hidden ? "diag-glass-hide" : "diag-glass-show", bar,
@@ -180,11 +171,17 @@ private struct TabData: Equatable {
                              + " tree=" + ngTreeSnapshot(parent))
         }
         if !hidden {
+            // While WeChat parks the real bar off-screen and animates its copy,
+            // keep our bar frozen at the last on-screen position instead of
+            // following it out of the window.
+            let frozen = bar.isHidden && offscreen && lastGoodFrame != .null
+            let frame = frozen ? lastGoodFrame : target
             if glass.alpha != opacity { glass.alpha = opacity }
-            if lastSyncFrame != target {
-                glass.frame = target
-                lastSyncFrame = target
+            if lastSyncFrame != frame {
+                glass.frame = frame
+                lastSyncFrame = frame
             }
+            if !frozen { lastGoodFrame = target }
         }
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
@@ -244,6 +241,20 @@ private struct TabData: Equatable {
         if glass.overrideUserInterfaceStyle != style { glass.overrideUserInterfaceStyle = style }
     }
 
+    private func wantsHidden(_ bar: UITabBar, opacity: CGFloat) -> Bool {
+        if bar.isCustomizing || opacity <= 0.005 { return true }
+        guard bar.isHidden else {
+            barHiddenSince = nil
+            return false
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if barHiddenSince == nil { barHiddenSince = now }
+        let hiddenFor = now - (barHiddenSince ?? now)
+        let mm = NSClassFromString("MMTabBar")
+        let weChat = mm.map { bar.isKind(of: $0) } ?? false
+        return !(weChat && hiddenFor < 0.4)
+    }
+
     func preserveReplacement(_ bar: UITabBar) {
         guard isPresented, glass.superview != nil else { return }
         syncAppearance(from: bar)
@@ -260,7 +271,7 @@ private struct TabData: Equatable {
         nativeMask.frame = bar.bounds
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
-        glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
+        glass.isHidden = wantsHidden(bar, opacity: presentedAlpha)
         glass.alpha = presentedAlpha
         CATransaction.commit()
         glass.isUserInteractionEnabled = !glass.isHidden && bar.isUserInteractionEnabled
