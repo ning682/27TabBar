@@ -109,6 +109,10 @@ private struct TabData: Equatable {
               let win = bar.window else {
             stopPresentationTracking()
             glass.isHidden = true
+            if let bar = native {
+                NGSystemTabTrace("diag-sync-bailed", bar,
+                                 "parent=\(bar.superview != nil) sameParent=\(glass.superview === bar.superview) window=\(bar.window != nil) barHidden=\(bar.isHidden)")
+            }
             return
         }
         let model = bar.layer
@@ -119,7 +123,16 @@ private struct TabData: Equatable {
                                                 dy: origin.y - model.frame.minY)
         let targetInWindow = parent.convert(target, to: win)
         let hidden = bar.isHidden || bar.isCustomizing || opacity <= 0.005 || !win.bounds.intersects(targetInWindow)
-        if glass.isHidden != hidden { glass.isHidden = hidden }
+        if glass.isHidden != hidden {
+            glass.isHidden = hidden
+            NGSystemTabTrace(hidden ? "diag-glass-hide" : "diag-glass-show", bar,
+                             String(format: "hidden=%d barHidden=%d alpha=%.2f sameParent=%d target=%.1f,%.1f %.1fx%.1f maskOurs=%d",
+                                    hidden ? 1 : 0, bar.isHidden ? 1 : 0, Double(opacity),
+                                    glass.superview === parent ? 1 : 0,
+                                    Double(targetInWindow.origin.x), Double(targetInWindow.origin.y),
+                                    Double(targetInWindow.size.width), Double(targetInWindow.size.height),
+                                    bar.layer.mask === nativeMask ? 1 : 0))
+        }
         if !hidden {
             if glass.alpha != opacity { glass.alpha = opacity }
             if lastSyncFrame != target {
@@ -193,6 +206,8 @@ private struct TabData: Equatable {
            let replacementIndex = parent.subviews.firstIndex(where: { $0 === glass }),
            replacementIndex <= originalIndex {
             parent.insertSubview(glass, aboveSubview: bar)
+            NGSystemTabTrace("diag-reordered", bar,
+                             "glass=\(replacementIndex) bar=\(originalIndex) siblings=\(parent.subviews.count)")
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -200,8 +215,7 @@ private struct TabData: Equatable {
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
         glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
-        glass.alpha = presentedAlpha
-        CATransaction.commit()
+        glass.alpha = presentedAlpha        CATransaction.commit()
         glass.isUserInteractionEnabled = !glass.isHidden && bar.isUserInteractionEnabled
         if bar.window != nil { startPresentationTracking() } else { stopPresentationTracking() }
     }
@@ -328,11 +342,21 @@ private struct TabData: Equatable {
     private static func layoutFrame(for bar: UITabBar, in win: UIWindow, parent: UIView) -> CGRect? {
         let box = bar.convert(bar.bounds, to: win)
         let visibleBottom = win.bounds.maxY
-        guard win.traitCollection.userInterfaceIdiom == .phone,
-              box.width.isFinite, box.height.isFinite, box.minX.isFinite, box.minY.isFinite,
-              box.width >= 260, box.width >= win.bounds.width * 0.90,
-              box.height >= 40, box.height <= 112,
-              box.intersects(win.bounds), abs(box.maxY - visibleBottom) <= 12 else { return nil }
+        let ok = win.traitCollection.userInterfaceIdiom == .phone
+            && box.width.isFinite && box.height.isFinite && box.minX.isFinite && box.minY.isFinite
+            && box.width >= 260 && box.width >= win.bounds.width * 0.90
+            && box.height >= 40 && box.height <= 112
+            && box.intersects(win.bounds) && abs(box.maxY - visibleBottom) <= 12
+        guard ok else {
+            NGSystemTabTrace("diag-geometry-reject", bar,
+                             String(format: "box=%.1f,%.1f %.1fx%.1f win=%.0fx%.0f safeBottom=%.1f parent=%@",
+                                    Double(box.origin.x), Double(box.origin.y),
+                                    Double(box.size.width), Double(box.size.height),
+                                    Double(win.bounds.width), Double(win.bounds.height),
+                                    Double(win.safeAreaInsets.bottom),
+                                    NSStringFromClass(type(of: parent))))
+            return nil
+        }
         let y = min(box.maxY, visibleBottom) - win.safeAreaInsets.bottom + 5 - 63
         let rect = CGRect(x: box.minX + 14, y: y, width: box.width - 28, height: 63)
         let result = parent.convert(rect, from: win)
@@ -363,7 +387,13 @@ private struct TabData: Equatable {
         // or presentation alpha during a tab transition never restores native UI.
         guard UIApplication.shared.applicationState != .background,
               !bar.isHidden, !bar.isCustomizing,
-              bar.isUserInteractionEnabled else { return }
+              bar.isUserInteractionEnabled else {
+            if previous != nil, isWeChatTabBar(bar) {
+                NGSystemTabTrace("diag-update-suppressed", bar,
+                                 "appState=\(UIApplication.shared.applicationState == .background ? 1 : 0) barHidden=\(bar.isHidden) customizing=\(bar.isCustomizing) interactive=\(bar.isUserInteractionEnabled)")
+            }
+            return
+        }
         guard previous != nil || (!UIAccessibility.isVoiceOverRunning && !UIAccessibility.isReduceTransparencyEnabled) else { return }
         guard let frame = layoutFrame(for: bar, in: win, parent: parent) else {
             NGSystemTabNote("geometry-update-deferred", bar); return
