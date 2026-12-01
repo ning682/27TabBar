@@ -70,6 +70,7 @@ private struct TabData: Equatable {
     private var lastSyncFrame: CGRect = .null
     private var barHiddenSince: CFTimeInterval?
     private var lastGoodFrame: CGRect = .null
+    private var hostAnchor: CGPoint?
     private var lastPresentedOrigin: CGPoint?
     private var lastPresentedAt: CFTimeInterval?
 
@@ -130,8 +131,9 @@ private struct TabData: Equatable {
         let presentation = model.presentation()
         let origin = presentation?.frame.origin ?? model.frame.origin
         let opacity = CGFloat(presentation?.opacity ?? model.opacity)
-        let target = glass.ngHostFrame.offsetBy(dx: origin.x - model.frame.minX,
-                                                dy: origin.y - model.frame.minY)
+        let anchor = hostAnchor ?? model.frame.origin
+        let target = glass.ngHostFrame.offsetBy(dx: origin.x - anchor.x,
+                                                dy: origin.y - anchor.y)
         let targetInWindow = parent.convert(target, to: win)
         let mmClass = NSClassFromString("MMTabBar")
         let weChat = mmClass.map { bar.isKind(of: $0) } ?? false
@@ -301,7 +303,10 @@ private struct TabData: Equatable {
 
     func apply(_ tabs: [TabData], index: Int, bar: UITabBar, frame: CGRect) {
         // Do not write geometry during Theseus's press / stretch transform.
-        if glass.ngHostFrame != frame { glass.ngApplyHostFrame(frame) }
+        if glass.ngHostFrame != frame {
+            glass.ngApplyHostFrame(frame)
+            hostAnchor = bar.frame.origin
+        }
         if nativeMask.frame != bar.bounds {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -491,6 +496,7 @@ private struct TabData: Equatable {
             state.glass.selectedIndex = index
             state.glass.preferredItemWidth = 66
             state.glass.ngHostFrame = frame
+            state.hostAnchor = bar.frame.origin
             state.apply(tabs, index: index, bar: bar, frame: frame)
             state.attach(to: bar, in: parent, at: frame)
             return
