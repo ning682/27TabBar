@@ -71,6 +71,7 @@ private struct TabData: Equatable {
     private var barHiddenSince: CFTimeInterval?
     private var lastGoodFrame: CGRect = .null
     private var hostAnchor: CGPoint?
+    private var lastParkedAt: CFTimeInterval?
     private var lastPresentedOrigin: CGPoint?
     private var lastPresentedAt: CFTimeInterval?
 
@@ -144,6 +145,7 @@ private struct TabData: Equatable {
         // second. Keep our bar alive for a short grace window; a bar that stays
         // hidden (chat page) still collapses.
         let now = ProcessInfo.processInfo.systemUptime
+        if abs(model.frame.minX) > 50 || abs(bar.frame.minX) > 50 { lastParkedAt = now }
         if bar.isHidden {
             if barHiddenSince == nil {
                 barHiddenSince = now
@@ -156,7 +158,11 @@ private struct TabData: Equatable {
             barHiddenSince = nil
         }
         let hiddenFor = barHiddenSince.map { now - $0 } ?? 0
-        let graceWhileHidden = weChat && hiddenFor < 0.4
+        // A pop parks the bar off-screen a beat before hiding it; a push to the
+        // chat page does not. Only that case keeps our bar alive, otherwise the
+        // chat page showed our bar for 400 ms and it vanished again.
+        let parkedRecently = lastParkedAt.map { now - $0 < 0.35 } ?? false
+        let graceWhileHidden = weChat && hiddenFor < 0.4 && parkedRecently
         let offscreen = !win.bounds.intersects(targetInWindow)
         var hidden = bar.isCustomizing || opacity <= 0.005 || (bar.isHidden && !graceWhileHidden)
         if !hidden && offscreen { hidden = !graceWhileHidden }
@@ -250,11 +256,13 @@ private struct TabData: Equatable {
             return false
         }
         let now = ProcessInfo.processInfo.systemUptime
+        if abs(bar.frame.minX) > 50 { lastParkedAt = now }
         if barHiddenSince == nil { barHiddenSince = now }
         let hiddenFor = now - (barHiddenSince ?? now)
         let mm = NSClassFromString("MMTabBar")
         let weChat = mm.map { bar.isKind(of: $0) } ?? false
-        return !(weChat && hiddenFor < 0.4)
+        let parkedRecently = lastParkedAt.map { now - $0 < 0.35 } ?? false
+        return !(weChat && hiddenFor < 0.4 && parkedRecently)
     }
 
     func preserveReplacement(_ bar: UITabBar) {
