@@ -72,7 +72,6 @@ private struct TabData: Equatable {
     private var lastGoodFrame: CGRect = .null
     fileprivate var hostAnchor: CGPoint?
     private var lastParkedAt: CFTimeInterval?
-    private var popSlideAt: CFTimeInterval?
     private var lastPresentedOrigin: CGPoint?
     private var lastPresentedAt: CFTimeInterval?
 
@@ -168,24 +167,18 @@ private struct TabData: Equatable {
         var hidden = bar.isCustomizing || opacity <= 0.005 || (bar.isHidden && !graceWhileHidden)
         if !hidden && offscreen { hidden = !graceWhileHidden }
 
-        // WeChat parks the real bar at x = -430 and then lets its copy slide in.
-        // Following the bar layer made our bar swing left and back; drive our
-        // own single slide-in from the left instead and ignore the bar's motion.
-        if weChat && abs(model.frame.minX) > 50 { popSlideAt = now }
-        var sliding = false
-        if weChat, let start = popSlideAt {
-            let elapsed = now - start
-            if elapsed < 0.32 {
-                sliding = true
-                hidden = false
-                let t = min(1.0, elapsed / 0.30)
-                let eased = 1 - pow(1 - t, 3)
-                var frame = glass.ngHostFrame
-                frame.origin.x = glass.ngHostFrame.minX - 430 * CGFloat(1 - eased)
-                glass.frame = frame
-                lastSyncFrame = frame
-            } else {
-                popSlideAt = nil
+        // WeChat parks the real bar at x = -430 for a moment while it rebuilds
+        // its own copy, then snaps it straight back. Those are instantaneous
+        // frame jumps, not an animation — its presentation layer never moves —
+        // so following them made our bar swing in from the left and back. Hold
+        // our frame perfectly still and let the page do the moving.
+        var frozen = false
+        if weChat && (abs(model.frame.minX) > 50 || (bar.isHidden && parkedRecently)) {
+            frozen = true
+            hidden = false
+            if glass.frame != glass.ngHostFrame {
+                glass.frame = glass.ngHostFrame
+                lastSyncFrame = glass.ngHostFrame
             }
         }
         if glass.isHidden != hidden {
@@ -200,18 +193,18 @@ private struct TabData: Equatable {
                                     Double(hiddenFor * 1000))
                              + " tree=" + ngTreeSnapshot(parent))
         }
-        if !hidden && !sliding {
+        if !hidden && !frozen {
             // While WeChat parks the real bar off-screen and animates its copy,
             // keep our bar frozen at the last on-screen position instead of
             // following it out of the window.
-            let frozen = bar.isHidden && offscreen && lastGoodFrame != .null
-            let frame = frozen ? lastGoodFrame : target
+            let held = bar.isHidden && offscreen && lastGoodFrame != .null
+            let frame = held ? lastGoodFrame : target
             if glass.alpha != opacity { glass.alpha = opacity }
             if lastSyncFrame != frame {
                 glass.frame = frame
                 lastSyncFrame = frame
             }
-            if !frozen { lastGoodFrame = target }
+            if !held { lastGoodFrame = target }
         }
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
