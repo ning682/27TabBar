@@ -72,6 +72,7 @@ private struct TabData: Equatable {
     private var lastGoodFrame: CGRect = .null
     fileprivate var hostAnchor: CGPoint?
     private var lastParkedAt: CFTimeInterval?
+    private var popSlideAt: CFTimeInterval?
     private var lastPresentedOrigin: CGPoint?
     private var lastPresentedAt: CFTimeInterval?
 
@@ -166,6 +167,27 @@ private struct TabData: Equatable {
         let offscreen = !win.bounds.intersects(targetInWindow)
         var hidden = bar.isCustomizing || opacity <= 0.005 || (bar.isHidden && !graceWhileHidden)
         if !hidden && offscreen { hidden = !graceWhileHidden }
+
+        // WeChat parks the real bar at x = -430 and then lets its copy slide in.
+        // Following the bar layer made our bar swing left and back; drive our
+        // own single slide-in from the left instead and ignore the bar's motion.
+        if weChat && abs(model.frame.minX) > 50 { popSlideAt = now }
+        var sliding = false
+        if weChat, let start = popSlideAt {
+            let elapsed = now - start
+            if elapsed < 0.32 {
+                sliding = true
+                hidden = false
+                let t = min(1.0, elapsed / 0.30)
+                let eased = 1 - pow(1 - t, 3)
+                var frame = glass.ngHostFrame
+                frame.origin.x = glass.ngHostFrame.minX - 430 * CGFloat(1 - eased)
+                glass.frame = frame
+                lastSyncFrame = frame
+            } else {
+                popSlideAt = nil
+            }
+        }
         if glass.isHidden != hidden {
             glass.isHidden = hidden
             NGSystemTabTrace(hidden ? "diag-glass-hide" : "diag-glass-show", bar,
@@ -178,7 +200,7 @@ private struct TabData: Equatable {
                                     Double(hiddenFor * 1000))
                              + " tree=" + ngTreeSnapshot(parent))
         }
-        if !hidden {
+        if !hidden && !sliding {
             // While WeChat parks the real bar off-screen and animates its copy,
             // keep our bar frozen at the last on-screen position instead of
             // following it out of the window.
