@@ -1,4 +1,5 @@
 #import "Host.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <dispatch/dispatch.h>
 #import <dlfcn.h>
@@ -12,6 +13,7 @@
 + (void)detach:(UITabBar *)bar;
 + (void)suspend:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
++ (UIView *)overlayViewForBar:(UITabBar *)bar;
 @end
 
 typedef UIView *(*NGHitIMP)(UITabBar *, SEL, CGPoint, UIEvent *);
@@ -410,6 +412,127 @@ static void NGInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsign
     }
 }
 
+static BOOL NGInTabSnapshot;
+
+static UIView *NGOverlayForBar(UITabBar *bar) {
+    if (!NSThread.isMainThread || NGInTabSnapshot || NGSystemTabIsCapturing()) return nil;
+    if (![bar isKindOfClass:UITabBar.class]) return nil;
+    return [NGSystemTabsBridge overlayViewForBar:bar];
+}
+
+static CGRect NGOverlayRectInBar(UITabBar *bar, UIView *glass) {
+    if (glass.superview && glass.superview == bar.superview) {
+        return CGRectOffset(glass.frame, -bar.frame.origin.x, -bar.frame.origin.y);
+    }
+    return [bar convertRect:glass.bounds fromView:glass];
+}
+
+static BOOL NGOverlayVisibleForSnapshot(UIView *glass) {
+    return glass && !glass.hidden && glass.alpha > 0.01 &&
+           glass.bounds.size.width > 0 && glass.bounds.size.height > 0;
+}
+
+typedef UIView *(*NGSnapshotIMP)(UITabBar *, SEL, BOOL);
+typedef UIView *(*NGResizableSnapshotIMP)(UITabBar *, SEL, CGRect, BOOL, UIEdgeInsets);
+typedef BOOL (*NGDrawHierarchyIMP)(UITabBar *, SEL, CGRect, BOOL);
+typedef void (*NGLayerRenderIMP)(CALayer *, SEL, CGContextRef);
+
+static NGSnapshotIMP NGOrigSnapshot;
+static NGResizableSnapshotIMP NGOrigResizableSnapshot;
+static NGDrawHierarchyIMP NGOrigDrawHierarchy;
+static NGLayerRenderIMP NGOrigLayerRender;
+
+static UIView *NGBuildOverlaySnapshot(UITabBar *bar, UIView *glass, CGRect cropRect, BOOL afterUpdates) {
+    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, cropRect.size.width, cropRect.size.height)];
+    container.backgroundColor = UIColor.clearColor;
+    container.opaque = NO;
+    container.clipsToBounds = NO;
+    if (!NGOverlayVisibleForSnapshot(glass)) return container;
+    NGInTabSnapshot = YES;
+    UIView *snap = [glass snapshotViewAfterScreenUpdates:afterUpdates];
+    if (snap) {
+        CGRect rel = NGOverlayRectInBar(bar, glass);
+        snap.frame = CGRectOffset(rel, -cropRect.origin.x, -cropRect.origin.y);
+        [container addSubview:snap];
+    }
+    NGInTabSnapshot = NO;
+    return container;
+}
+
+static UIView *NGSnapshotView(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
+    UIView *glass = NGOverlayForBar(bar);
+    if (glass) return NGBuildOverlaySnapshot(bar, glass, bar.bounds, afterUpdates);
+    return NGOrigSnapshot(bar, cmd, afterUpdates);
+}
+
+static UIView *NGResizableSnapshotView(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets) {
+    UIView *glass = NGOverlayForBar(bar);
+    if (glass) return NGBuildOverlaySnapshot(bar, glass, rect, afterUpdates);
+    return NGOrigResizableSnapshot(bar, cmd, rect, afterUpdates, capInsets);
+}
+
+static BOOL NGDrawHierarchy(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates) {
+    UIView *glass = NGOverlayForBar(bar);
+    if (glass) {
+        if (!NGOverlayVisibleForSnapshot(glass)) return YES;
+        NGInTabSnapshot = YES;
+        CGRect rel = NGOverlayRectInBar(bar, glass);
+        CGFloat sx = bar.bounds.size.width > 0 ? rect.size.width / bar.bounds.size.width : 1.0;
+        CGFloat sy = bar.bounds.size.height > 0 ? rect.size.height / bar.bounds.size.height : 1.0;
+        CGRect target = CGRectMake(rect.origin.x + rel.origin.x * sx,
+                                   rect.origin.y + rel.origin.y * sy,
+                                   rel.size.width * sx,
+                                   rel.size.height * sy);
+        BOOL ok = [glass drawViewHierarchyInRect:target afterScreenUpdates:afterUpdates];
+        NGInTabSnapshot = NO;
+        return ok;
+    }
+    return NGOrigDrawHierarchy(bar, cmd, rect, afterUpdates);
+}
+
+static void NGLayerRenderInContext(CALayer *layer, SEL cmd, CGContextRef ctx) {
+    id delegate = layer.delegate;
+    if (ctx && delegate && [delegate isKindOfClass:UITabBar.class]) {
+        UITabBar *bar = (UITabBar *)delegate;
+        UIView *glass = NGOverlayForBar(bar);
+        if (glass) {
+            if (NGOverlayVisibleForSnapshot(glass)) {
+                NGInTabSnapshot = YES;
+                CGRect rel = NGOverlayRectInBar(bar, glass);
+                if (UIGraphicsGetCurrentContext() == ctx) {
+                    [glass drawViewHierarchyInRect:rel afterScreenUpdates:NO];
+                } else {
+                    CGContextSaveGState(ctx);
+                    CGContextTranslateCTM(ctx, rel.origin.x, rel.origin.y);
+                    NGOrigLayerRender(glass.layer, cmd, ctx);
+                    CGContextRestoreGState(ctx);
+                }
+                NGInTabSnapshot = NO;
+            }
+            return;
+        }
+    }
+    NGOrigLayerRender(layer, cmd, ctx);
+}
+
+static void NGInstallChecked(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs, char expectedRet) {
+    Method method = class_getInstanceMethod(cls, sel);
+    if (*original || !method || method_getNumberOfArguments(method) != nargs) return;
+    char ret[8] = {0};
+    method_getReturnType(method, ret, sizeof(ret));
+    if (expectedRet == 'B') {
+        if (ret[0] != 'B' && ret[0] != 'c') return;
+    } else if (ret[0] != expectedRet) {
+        return;
+    }
+    IMP impl = method_getImplementation(method);
+    if (!impl || impl == replacement) return;
+    *original = impl;
+    if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
+        *original = method_setImplementation(method, replacement);
+    }
+}
+
 static void NGInstallAll(void) {
     NGSystemTabNote(@"loaded-own-replacement", nil);
     Class cls = UITabBar.class;
@@ -417,6 +540,14 @@ static void NGInstallAll(void) {
     NGInstall(cls, @selector(layoutSubviews), (IMP)NGLayout, (IMP *)&NGOrigLayout, 2);
     NGInstall(cls, @selector(didMoveToWindow), (IMP)NGWindow, (IMP *)&NGOrigWindow, 2);
     NGInstall(cls, @selector(setSelectedItem:), (IMP)NGSelected, (IMP *)&NGOrigSelected, 3);
+    NGInstallChecked(cls, @selector(snapshotViewAfterScreenUpdates:),
+                     (IMP)NGSnapshotView, (IMP *)&NGOrigSnapshot, 3, '@');
+    NGInstallChecked(cls, @selector(resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:),
+                     (IMP)NGResizableSnapshotView, (IMP *)&NGOrigResizableSnapshot, 5, '@');
+    NGInstallChecked(cls, @selector(drawViewHierarchyInRect:afterScreenUpdates:),
+                     (IMP)NGDrawHierarchy, (IMP *)&NGOrigDrawHierarchy, 4, 'B');
+    NGInstallChecked(CALayer.class, @selector(renderInContext:),
+                     (IMP)NGLayerRenderInContext, (IMP *)&NGOrigLayerRender, 3, 'v');
     Class custom = NSClassFromString(@"MMTabBar");
     if (custom && custom != UITabBar.class && [custom isSubclassOfClass:UITabBar.class]) {
         if (class_getMethodImplementation(custom, @selector(layoutSubviews)) != (IMP)NGLayout) {

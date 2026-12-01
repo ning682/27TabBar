@@ -20,8 +20,12 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.3'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.3.1'
     host = (ROOT/'Sources/Host.m').read_text()
+    assert 'snapshotViewAfterScreenUpdates:' in host
+    assert 'resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:' in host
+    assert 'drawViewHierarchyInRect:afterScreenUpdates:' in host
+    assert 'renderInContext:' in host and 'overlayViewForBar:' in host
     assert '@"com.netease.cloudmusic"' in host
     assert '@"NMTabBar"' in host and '@"NMTabBarController"' in host
     assert '[bar isKindOfClass:cls]' in host and 'NGViewIsInside((UIView *)object, bar)' in host

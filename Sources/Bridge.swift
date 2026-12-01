@@ -68,6 +68,8 @@ private struct TabData: Equatable {
     private var presentationLink: CADisplayLink?
     private var presentationTicker: SystemTabsPresentationTicker?
     private var lastSyncFrame: CGRect = .null
+    private var hostOffsetInBar: CGPoint = .zero
+    private var hostSize: CGSize = .zero
 
     init(_ bar: UITabBar) {
         native = bar
@@ -104,21 +106,57 @@ private struct TabData: Equatable {
         lastSyncFrame = .null
     }
 
+    private func recordHostOffset(for frame: CGRect, bar: UITabBar) {
+        let origin = bar.frame.origin
+        hostOffsetInBar = CGPoint(x: frame.minX - origin.x, y: frame.minY - origin.y)
+        hostSize = frame.size
+    }
+
+    private func targetFrame(for bar: UITabBar) -> CGRect {
+        let model = bar.layer
+        let presentation = model.presentation()
+        let presFrame = presentation?.frame ?? model.frame
+        if hostSize.width > 0 && hostSize.height > 0 {
+            return CGRect(x: presFrame.minX + hostOffsetInBar.x,
+                          y: presFrame.minY + hostOffsetInBar.y,
+                          width: hostSize.width,
+                          height: hostSize.height)
+        }
+        return glass.ngHostFrame.offsetBy(dx: presFrame.minX - model.frame.minX,
+                                          dy: presFrame.minY - model.frame.minY)
+    }
+
+    private func ensureMountedAbove(_ bar: UITabBar, in parent: UIView) {
+        if glass.superview !== parent {
+            parent.insertSubview(glass, aboveSubview: bar)
+            lastSyncFrame = .null
+            return
+        }
+        if let originalIndex = parent.subviews.firstIndex(where: { $0 === bar }),
+           let replacementIndex = parent.subviews.firstIndex(where: { $0 === glass }),
+           replacementIndex <= originalIndex {
+            parent.insertSubview(glass, aboveSubview: bar)
+        }
+    }
+
     fileprivate func syncPresentation() {
-        guard let bar = native, let parent = bar.superview, glass.superview === parent,
-              let win = bar.window else {
+        guard let bar = native, let parent = bar.superview, let win = bar.window else {
             stopPresentationTracking()
             glass.isHidden = true
             return
         }
+        ensureMountedAbove(bar, in: parent)
         let model = bar.layer
         let presentation = model.presentation()
-        let origin = presentation?.frame.origin ?? model.frame.origin
         let opacity = CGFloat(presentation?.opacity ?? model.opacity)
-        let target = glass.ngHostFrame.offsetBy(dx: origin.x - model.frame.minX,
-                                                dy: origin.y - model.frame.minY)
-        let targetInWindow = parent.convert(target, to: win)
-        let hidden = bar.isHidden || bar.isCustomizing || opacity <= 0.005 || !win.bounds.intersects(targetInWindow)
+        let target = targetFrame(for: bar)
+        let parentPres = parent.layer.presentation() ?? parent.layer
+        let winPres = win.layer.presentation() ?? win.layer
+        let targetInWindow = parentPres.convert(target, to: winPres)
+        let offscreen = !win.bounds.insetBy(dx: -80, dy: -80).intersects(targetInWindow)
+        let hidden = bar.isHidden || bar.isCustomizing || opacity <= 0.005 || offscreen
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         if glass.isHidden != hidden { glass.isHidden = hidden }
         if !hidden {
             if glass.alpha != opacity { glass.alpha = opacity }
@@ -129,11 +167,13 @@ private struct TabData: Equatable {
         }
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
+        CATransaction.commit()
     }
 
     func attach(to bar: UITabBar, in parent: UIView, at frame: CGRect) {
         generation &+= 1
         let mount = generation
+        recordHostOffset(for: frame, bar: bar)
         glass.ngExcludedBar = bar
         glass.ngApplyHostFrame(frame)
         glass.ngPrepareReplacement()
@@ -186,21 +226,33 @@ private struct TabData: Equatable {
     }
 
     func preserveReplacement(_ bar: UITabBar) {
-        guard isPresented, glass.superview != nil else { return }
+        guard isPresented, let parent = bar.superview else { return }
+        ensureMountedAbove(bar, in: parent)
         syncAppearance(from: bar)
-        if let parent = bar.superview, glass.superview === parent,
-           let originalIndex = parent.subviews.firstIndex(where: { $0 === bar }),
-           let replacementIndex = parent.subviews.firstIndex(where: { $0 === glass }),
-           replacementIndex <= originalIndex {
-            parent.insertSubview(glass, aboveSubview: bar)
-        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         nativeMask.frame = bar.bounds
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
-        glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
-        glass.alpha = presentedAlpha
+        let target = targetFrame(for: bar)
+        let offscreen: Bool
+        if let win = bar.window {
+            let parentPres = parent.layer.presentation() ?? parent.layer
+            let winPres = win.layer.presentation() ?? win.layer
+            let targetInWindow = parentPres.convert(target, to: winPres)
+            offscreen = !win.bounds.insetBy(dx: -80, dy: -80).intersects(targetInWindow)
+        } else {
+            offscreen = true
+        }
+        let hidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005 || offscreen
+        if glass.isHidden != hidden { glass.isHidden = hidden }
+        if !hidden {
+            if glass.alpha != presentedAlpha { glass.alpha = presentedAlpha }
+            if target.width > 0 && target.height > 0 && lastSyncFrame != target {
+                glass.frame = target
+                lastSyncFrame = target
+            }
+        }
         CATransaction.commit()
         glass.isUserInteractionEnabled = !glass.isHidden && bar.isUserInteractionEnabled
         if bar.window != nil { startPresentationTracking() } else { stopPresentationTracking() }
@@ -228,6 +280,7 @@ private struct TabData: Equatable {
     }
 
     func apply(_ tabs: [TabData], index: Int, bar: UITabBar, frame: CGRect) {
+        recordHostOffset(for: frame, bar: bar)
         // Do not write geometry during Theseus's press / stretch transform.
         if glass.ngHostFrame != frame { glass.ngApplyHostFrame(frame) }
         if nativeMask.frame != bar.bounds {
@@ -413,5 +466,12 @@ private struct TabData: Equatable {
     @objc(usesOverlay:) static func usesOverlay(_ bar: UITabBar) -> Bool {
         guard let state = states.object(forKey: bar) else { return false }
         return state.glass.superview != nil && bar.layer.mask === state.nativeMask
+    }
+
+    @objc(overlayViewForBar:) static func overlayView(for bar: UITabBar) -> UIView? {
+        guard let state = states.object(forKey: bar),
+              state.glass.superview != nil,
+              bar.layer.mask === state.nativeMask else { return nil }
+        return state.glass
     }
 }

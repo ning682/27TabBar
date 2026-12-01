@@ -10,6 +10,7 @@ class CALayer: NSObject {
     var backgroundColor: NSObject?
     var opacity: Float = 1
     func presentation() -> CALayer? { self }
+    func convert(_ r: CGRect, to l: CALayer?) -> CGRect { r }
 }
 extension UIColor { var cgColor: NSObject { self } }
 final class CADisplayLink {
