@@ -9,11 +9,9 @@
 // generated Swift header into the bridging header's own module.
 @interface NGSystemTabsBridge : NSObject
 + (void)update:(UITabBar *)bar;
-+ (void)syncBar:(UITabBar *)bar;
 + (void)detach:(UITabBar *)bar;
 + (void)suspend:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
-+ (CALayer *)maskForBar:(UITabBar *)bar;
 @end
 
 typedef UIView *(*NGHitIMP)(UITabBar *, SEL, CGPoint, UIEvent *);
@@ -345,89 +343,6 @@ static void NGInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsign
     }
 }
 
-// ---- WeChat transition surface suppression (WeChat only) ----
-// The live bar is WeChat's MMTabBar (a UITabBar subclass), but the animation
-// between the chat page and the main frame is driven by WCTabBarController /
-// WCTabBarNavigationTransition, which insert an extra WCTabBarView and a
-// snapshot UIView. Neither is a UITabBar, so the bar's mask and all UITabBar
-// hooks never reach them.
-static BOOL NGIsWeChatTabBar(UITabBar *bar) {
-    static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cls = NSClassFromString(@"MMTabBar"); });
-    return cls && [bar isKindOfClass:cls];
-}
-
-typedef void (*NGSetMaskIMP)(CALayer *, SEL, CALayer *);
-static NGSetMaskIMP NGOrigLayerSetMask;
-
-static void NGSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
-    if (!NGOrigLayerSetMask) return;
-    if (NSThread.isMainThread) {
-        id delegate = layer.delegate;
-        if (delegate && [delegate isKindOfClass:UITabBar.class] && NGIsWeChatTabBar((UITabBar *)delegate)) {
-            CALayer *expected = [NGSystemTabsBridge maskForBar:(UITabBar *)delegate];
-            if (expected && mask != expected) {
-                NGSystemTabNote(@"wechat-mask-reasserted", (UITabBar *)delegate);
-                NGOrigLayerSetMask(layer, cmd, expected);
-                return;
-            }
-        }
-    }
-    NGOrigLayerSetMask(layer, cmd, mask);
-}
-
-typedef id (*NGTransitionViewIMP)(id, SEL, UIView *);
-static NGTransitionViewIMP NGOrigAddBarTransitionView;
-
-static id NGAddBarTransitionView(id self, SEL cmd, UIView *container) {
-    id view = NGOrigAddBarTransitionView ? NGOrigAddBarTransitionView(self, cmd, container) : nil;
-    if ([view isKindOfClass:UIView.class]) {
-        NGSystemTabNote(@"wechat-transition-barview-suppressed", nil);
-        ((UIView *)view).hidden = YES;
-        ((UIView *)view).alpha = 0;
-        ((UIView *)view).backgroundColor = UIColor.clearColor;
-    }
-    return view;
-}
-
-typedef void (*NGSetObjectIMP)(id, SEL, id);
-static NGSetObjectIMP NGOrigSetTransitionSnapshot;
-static NGSetObjectIMP NGOrigSetTransitionBarView;
-
-static void NGSetTransitionSnapshot(id self, SEL cmd, UIView *view) {
-    if ([view isKindOfClass:UIView.class]) {
-        NGSystemTabNote(@"wechat-transition-snapshot-suppressed", nil);
-        view.hidden = YES;
-        view.alpha = 0;
-    }
-    if (NGOrigSetTransitionSnapshot) NGOrigSetTransitionSnapshot(self, cmd, view);
-}
-
-static void NGSetTransitionBarView(id self, SEL cmd, UIView *view) {
-    if ([view isKindOfClass:UIView.class]) {
-        NGSystemTabNote(@"wechat-transition-tabbarview-suppressed", nil);
-        view.hidden = YES;
-        view.alpha = 0;
-    }
-    if (NGOrigSetTransitionBarView) NGOrigSetTransitionBarView(self, cmd, view);
-}
-
-static void NGInstallObjectHook(Class cls, SEL sel, IMP replacement, IMP *original, unsigned expectedArgs) {
-    Method method = class_getInstanceMethod(cls, sel);
-    if (!method || *original) return;
-    if (method_getNumberOfArguments(method) != expectedArgs) return;
-    char ret[8] = {0};
-    method_getReturnType(method, ret, sizeof(ret));
-    if (ret[0] != '@' && ret[0] != 'v') return;
-    IMP impl = method_getImplementation(method);
-    if (!impl || impl == replacement) return;
-    *original = impl;
-    if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
-        *original = method_setImplementation(method, replacement);
-    }
-}
-
 static void NGInstallAll(void) {
     NGSystemTabNote(@"loaded-own-replacement", nil);
     Class cls = UITabBar.class;
@@ -443,22 +358,6 @@ static void NGInstallAll(void) {
         if (class_getMethodImplementation(custom, @selector(didMoveToWindow)) != (IMP)NGWindow) {
             NGInstall(custom, @selector(didMoveToWindow), (IMP)NGWindowMM, &NGMMOrigWindow, 2);
         }
-        // The transition snapshot / transition bar view are not UITabBar
-        // subclasses, so suppress them where WeChat creates them.
-        Class transition = NSClassFromString(@"WCTabBarNavigationTransition");
-        if (transition) {
-            NGInstallObjectHook(transition, NSSelectorFromString(@"setSnapshot:"),
-                                (IMP)NGSetTransitionSnapshot, (IMP *)&NGOrigSetTransitionSnapshot, 3);
-            NGInstallObjectHook(transition, NSSelectorFromString(@"setTransitionTabBarView:"),
-                                (IMP)NGSetTransitionBarView, (IMP *)&NGOrigSetTransitionBarView, 3);
-        }
-        Class controller = NSClassFromString(@"WCTabBarController");
-        if (controller) {
-            NGInstallObjectHook(controller, NSSelectorFromString(@"addTabBarTransitionViewToView:"),
-                                (IMP)NGAddBarTransitionView, (IMP *)&NGOrigAddBarTransitionView, 3);
-        }
-        NGInstallObjectHook(CALayer.class, @selector(setMask:),
-                            (IMP)NGSetMask, (IMP *)&NGOrigLayerSetMask, 3);
     }
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }

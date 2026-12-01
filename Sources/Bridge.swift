@@ -68,11 +68,9 @@ private struct TabData: Equatable {
     private var presentationLink: CADisplayLink?
     private var presentationTicker: SystemTabsPresentationTicker?
     private var lastSyncFrame: CGRect = .null
-    fileprivate let isWeChat: Bool
 
     init(_ bar: UITabBar) {
         native = bar
-        isWeChat = SystemTabsBridge.isWeChatTabBar(bar)
         nativeMask.backgroundColor = UIColor.clear.cgColor
         glass.autoresizingMask = []
         glass.barHeight = 63
@@ -107,24 +105,11 @@ private struct TabData: Equatable {
     }
 
     fileprivate func syncPresentation() {
-        guard let bar = native, let win = bar.window else {
+        guard let bar = native, let parent = bar.superview, glass.superview === parent,
+              let win = bar.window else {
             stopPresentationTracking()
             glass.isHidden = true
             return
-        }
-        // A reparented bar must keep its replacement instead of dropping it;
-        // a dropped replacement leaves the transparent mask over a white page,
-        // which reads as the native bar flashing back.
-        guard let parent = bar.superview else {
-            stopPresentationTracking()
-            glass.isHidden = true
-            return
-        }
-        if glass.superview !== parent {
-            glass.removeFromSuperview()
-            parent.insertSubview(glass, aboveSubview: bar)
-            lastSyncFrame = .null
-            NGSystemTabNote("glass-reparented", bar)
         }
         let model = bar.layer
         let presentation = model.presentation()
@@ -133,16 +118,8 @@ private struct TabData: Equatable {
         let target = glass.ngHostFrame.offsetBy(dx: origin.x - model.frame.minX,
                                                 dy: origin.y - model.frame.minY)
         let targetInWindow = parent.convert(target, to: win)
-        // WeChat hides and re-shows the native bar around a navigation
-        // transition. Hiding the replacement on isHidden would punch a hole in
-        // the bar, so follow the frame instead.
-        let hidden = bar.isCustomizing || opacity <= 0.005 ||
-            (!isWeChat && (bar.isHidden || !win.bounds.intersects(targetInWindow))) ||
-            (isWeChat && !win.bounds.insetBy(dx: -40, dy: -400).intersects(targetInWindow))
-        if glass.isHidden != hidden {
-            glass.isHidden = hidden
-            if hidden { NGSystemTabNote("glass-hidden-presentation", bar) }
-        }
+        let hidden = bar.isHidden || bar.isCustomizing || opacity <= 0.005 || !win.bounds.intersects(targetInWindow)
+        if glass.isHidden != hidden { glass.isHidden = hidden }
         if !hidden {
             if glass.alpha != opacity { glass.alpha = opacity }
             if lastSyncFrame != target {
@@ -222,9 +199,7 @@ private struct TabData: Equatable {
         nativeMask.frame = bar.bounds
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
-        let hidden = isWeChat ? (bar.isCustomizing || presentedAlpha <= 0.005)
-                              : (bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005)
-        if glass.isHidden != hidden { glass.isHidden = hidden }
+        glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
         glass.alpha = presentedAlpha
         CATransaction.commit()
         glass.isUserInteractionEnabled = !glass.isHidden && bar.isUserInteractionEnabled
@@ -345,21 +320,6 @@ private struct TabData: Equatable {
         states.object(forKey: bar)?.suspend()
     }
 
-    static func isWeChatTabBar(_ bar: UITabBar) -> Bool {
-        guard let cls = NSClassFromString("MMTabBar") else { return false }
-        return bar.isKind(of: cls)
-    }
-
-    @objc(syncBar:) static func syncBar(_ bar: UITabBar) {
-        guard Thread.isMainThread, !NGSystemTabIsCapturing() else { return }
-        states.object(forKey: bar)?.preserveReplacement(bar)
-    }
-
-    @objc(maskForBar:) static func maskForBar(_ bar: UITabBar) -> CALayer? {
-        guard let state = states.object(forKey: bar), state.isPresented else { return nil }
-        return state.nativeMask
-    }
-
     @objc(detach:) static func detach(_ bar: UITabBar) {
         states.object(forKey: bar)?.detach()
         states.removeObject(forKey: bar)
@@ -368,17 +328,11 @@ private struct TabData: Equatable {
     private static func layoutFrame(for bar: UITabBar, in win: UIWindow, parent: UIView) -> CGRect? {
         let box = bar.convert(bar.bounds, to: win)
         let visibleBottom = win.bounds.maxY
-        // WeChat slides and widens MMTabBar while a navigation transition runs.
-        // Pinning the strip to the window bottom rejected exactly those frames,
-        // so the replacement kept stale geometry and drifted off the real bar.
-        let weChat = isWeChatTabBar(bar)
         guard win.traitCollection.userInterfaceIdiom == .phone,
               box.width.isFinite, box.height.isFinite, box.minX.isFinite, box.minY.isFinite,
-              box.width >= (weChat ? 200 : 260),
-              weChat || box.width >= win.bounds.width * 0.90,
+              box.width >= 260, box.width >= win.bounds.width * 0.90,
               box.height >= 40, box.height <= 112,
-              box.intersects(win.bounds),
-              weChat || abs(box.maxY - visibleBottom) <= 12 else { return nil }
+              box.intersects(win.bounds), abs(box.maxY - visibleBottom) <= 12 else { return nil }
         let y = min(box.maxY, visibleBottom) - win.safeAreaInsets.bottom + 5 - 63
         let rect = CGRect(x: box.minX + 14, y: y, width: box.width - 28, height: 63)
         let result = parent.convert(rect, from: win)
