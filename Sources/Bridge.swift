@@ -215,7 +215,8 @@ private struct TabData: Equatable {
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
         glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
-        glass.alpha = presentedAlpha        CATransaction.commit()
+        glass.alpha = presentedAlpha
+        CATransaction.commit()
         glass.isUserInteractionEnabled = !glass.isHidden && bar.isUserInteractionEnabled
         if bar.window != nil { startPresentationTracking() } else { stopPresentationTracking() }
     }
@@ -388,7 +389,7 @@ private struct TabData: Equatable {
         guard UIApplication.shared.applicationState != .background,
               !bar.isHidden, !bar.isCustomizing,
               bar.isUserInteractionEnabled else {
-            if previous != nil, isWeChatTabBar(bar) {
+            if previous != nil, let mm = NSClassFromString("MMTabBar"), bar.isKind(of: mm) {
                 NGSystemTabTrace("diag-update-suppressed", bar,
                                  "appState=\(UIApplication.shared.applicationState == .background ? 1 : 0) barHidden=\(bar.isHidden) customizing=\(bar.isCustomizing) interactive=\(bar.isUserInteractionEnabled)")
             }
