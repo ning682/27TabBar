@@ -368,11 +368,17 @@ private struct TabData: Equatable {
     private static func layoutFrame(for bar: UITabBar, in win: UIWindow, parent: UIView) -> CGRect? {
         let box = bar.convert(bar.bounds, to: win)
         let visibleBottom = win.bounds.maxY
+        // WeChat slides and widens MMTabBar while a navigation transition runs.
+        // Pinning the strip to the window bottom rejected exactly those frames,
+        // so the replacement kept stale geometry and drifted off the real bar.
+        let weChat = isWeChatTabBar(bar)
         guard win.traitCollection.userInterfaceIdiom == .phone,
               box.width.isFinite, box.height.isFinite, box.minX.isFinite, box.minY.isFinite,
-              box.width >= 260, box.width >= win.bounds.width * 0.90,
+              box.width >= (weChat ? 200 : 260),
+              weChat || box.width >= win.bounds.width * 0.90,
               box.height >= 40, box.height <= 112,
-              box.intersects(win.bounds), abs(box.maxY - visibleBottom) <= 12 else { return nil }
+              box.intersects(win.bounds),
+              weChat || abs(box.maxY - visibleBottom) <= 12 else { return nil }
         let y = min(box.maxY, visibleBottom) - win.safeAreaInsets.bottom + 5 - 63
         let rect = CGRect(x: box.minX + 14, y: y, width: box.width - 28, height: 63)
         let result = parent.convert(rect, from: win)
