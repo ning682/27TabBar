@@ -20,7 +20,7 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.3.3'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.3.4'
     host = (ROOT/'Sources/Host.m').read_text()
     assert 'snapshotViewAfterScreenUpdates:' in host
     assert 'NGSnapshotViewMM' in host and 'NGSetHiddenMM' in host

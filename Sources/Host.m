@@ -543,8 +543,10 @@ void NGSetWeChatTabBarBackgroundHidden(UITabBar *bar, BOOL hidden) {
         }
     }
     for (UIView *sub in bar.subviews) {
-        if (NGViewContainsTabButton(sub, 0)) continue;
         if (sub.alpha != targetAlpha) sub.alpha = targetAlpha;
+        if (!NGViewContainsTabButton(sub, 0) && sub.hidden != hidden) {
+            sub.hidden = hidden;
+        }
     }
 }
 

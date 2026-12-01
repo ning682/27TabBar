@@ -183,7 +183,9 @@ def tab(s, rep):
 ''')
     s = rep(s, '        glassView.resumeRendering()\n', '''        if ngUseHostPosition { contentView.bringSubviewToFront(glassView) }
         if ngIsWeChat, let sourceView = glassView.sourceView {
-            let strip = convert(bounds, to: sourceView).insetBy(dx: -48, dy: -48)
+            let excluded: [UIView] = ngExcludedBar.map { [$0, selectionView] } ?? [selectionView]
+            glassView.setCaptureExcludedViews(excluded)
+            let strip = convert(bounds, to: sourceView).insetBy(dx: -120, dy: -120)
             glassView.ngBeginStripCache(region: strip)
         }
         glassView.resumeRendering()

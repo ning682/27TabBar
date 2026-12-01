@@ -148,6 +148,7 @@ private struct TabData: Equatable {
             glass.isHidden = true
             return
         }
+        if isWeChat && glass.ngHostIsInteracting { return }
         ensureMountedAbove(bar, in: parent)
         let model = bar.layer
         let presentation = model.presentation()
@@ -156,7 +157,9 @@ private struct TabData: Equatable {
         let parentPres = parent.layer.presentation() ?? parent.layer
         let winPres = win.layer.presentation() ?? win.layer
         let targetInWindow = parentPres.convert(target, to: winPres)
-        let offscreen = !win.bounds.insetBy(dx: -80, dy: -80).intersects(targetInWindow)
+        let insetX: CGFloat = isWeChat ? -win.bounds.width : -80
+        let insetY: CGFloat = isWeChat ? -160 : -80
+        let offscreen = !win.bounds.insetBy(dx: insetX, dy: insetY).intersects(targetInWindow)
         let hidden = bar.isHidden || bar.isCustomizing || opacity <= 0.005 || offscreen
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -246,7 +249,9 @@ private struct TabData: Equatable {
             let parentPres = parent.layer.presentation() ?? parent.layer
             let winPres = win.layer.presentation() ?? win.layer
             let targetInWindow = parentPres.convert(target, to: winPres)
-            offscreen = !win.bounds.insetBy(dx: -80, dy: -80).intersects(targetInWindow)
+            let insetX: CGFloat = isWeChat ? -win.bounds.width : -80
+            let insetY: CGFloat = isWeChat ? -160 : -80
+            offscreen = !win.bounds.insetBy(dx: insetX, dy: insetY).intersects(targetInWindow)
         } else {
             offscreen = true
         }

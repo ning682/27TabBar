@@ -854,7 +854,7 @@ def wechat_strip_renderer(s):
     private func ngHasValidItemStripCache(for region: CGRect, scale: CGFloat, sourceView: UIView) -> Bool {
         guard let cache = ngItemStripCache else { return false }
         let effectiveScale = (sourceView.window?.screen.scale ?? UIScreen.main.scale) * scale
-        return abs(cache.scale - effectiveScale) < 0.001 && cache.region.contains(region)
+        return abs(cache.scale - effectiveScale) < 0.001
     }''')
     s = replace(s, '    @objc private func handleMemoryWarning() {\n        texturePool.drain()\n        viewLayerCapture?.invalidate()\n        backgroundCaptureDraw?.invalidate()\n',
                 '    @objc private func handleMemoryWarning() {\n        ngItemStripCache = nil\n        texturePool.drain()\n        viewLayerCapture?.invalidate()\n        backgroundCaptureDraw?.invalidate()\n')
@@ -866,7 +866,7 @@ def wechat_strip_renderer(s):
         UIGraphicsPushContext(ctx)
         draw(ctx, sourceView)
         UIGraphicsPopContext()
-        ctx.restoreGState()''', '''        if let stripRegion = ngStripCacheRegion, stripRegion.contains(region) {
+        ctx.restoreGState()''', '''        if let stripRegion = ngStripCacheRegion {
             if !ngHasValidItemStripCache(for: region, scale: scale, sourceView: sourceView) {
                 let sw = Int(ceil(stripRegion.width * renderScale - 0.001))
                 let sh = Int(ceil(stripRegion.height * renderScale - 0.001))
@@ -992,7 +992,7 @@ def wechat_strip_capture(s):
     func ngHasValidStripCache(for region: CGRect, scale: CGFloat, sourceView: UIView) -> Bool {
         guard let cache = ngStripCache else { return false }
         let effectiveScale = (sourceView.window?.screen.scale ?? UIScreen.main.scale) * scale
-        return abs(cache.scale - effectiveScale) < 0.001 && cache.region.contains(region)
+        return abs(cache.scale - effectiveScale) < 0.001
     }''')
     s = replace(s, '        limitCompensation: Bool = false\n',
                 '        limitCompensation: Bool = false,\n        stripCacheRegion: CGRect? = nil\n')
@@ -1053,7 +1053,7 @@ def wechat_strip_capture(s):
         }
         guard let ctx = context, let data = ctx.data, textures.count == 3 else { return nil }
 
-        if let stripRegion = stripCacheRegion, stripRegion.contains(region) {
+        if let stripRegion = stripCacheRegion {
             if !ngHasValidStripCache(for: region, scale: scale, sourceView: sourceView) {
                 let sw = Int(ceil(stripRegion.width * effectiveScale - 0.001))
                 let sh = Int(ceil(stripRegion.height * effectiveScale - 0.001))
