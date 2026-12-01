@@ -68,9 +68,11 @@ private struct TabData: Equatable {
     private var presentationLink: CADisplayLink?
     private var presentationTicker: SystemTabsPresentationTicker?
     private var lastSyncFrame: CGRect = .null
+    fileprivate let isWeChat: Bool
 
     init(_ bar: UITabBar) {
         native = bar
+        isWeChat = SystemTabsBridge.isWeChatTabBar(bar)
         nativeMask.backgroundColor = UIColor.clear.cgColor
         glass.autoresizingMask = []
         glass.barHeight = 63
@@ -105,11 +107,24 @@ private struct TabData: Equatable {
     }
 
     fileprivate func syncPresentation() {
-        guard let bar = native, let parent = bar.superview, glass.superview === parent,
-              let win = bar.window else {
+        guard let bar = native, let win = bar.window else {
             stopPresentationTracking()
             glass.isHidden = true
             return
+        }
+        // A reparented bar must keep its replacement instead of dropping it;
+        // a dropped replacement leaves the transparent mask over a white page,
+        // which reads as the native bar flashing back.
+        guard let parent = bar.superview else {
+            stopPresentationTracking()
+            glass.isHidden = true
+            return
+        }
+        if glass.superview !== parent {
+            glass.removeFromSuperview()
+            parent.insertSubview(glass, aboveSubview: bar)
+            lastSyncFrame = .null
+            NGSystemTabNote("glass-reparented", bar)
         }
         let model = bar.layer
         let presentation = model.presentation()
@@ -118,8 +133,16 @@ private struct TabData: Equatable {
         let target = glass.ngHostFrame.offsetBy(dx: origin.x - model.frame.minX,
                                                 dy: origin.y - model.frame.minY)
         let targetInWindow = parent.convert(target, to: win)
-        let hidden = bar.isHidden || bar.isCustomizing || opacity <= 0.005 || !win.bounds.intersects(targetInWindow)
-        if glass.isHidden != hidden { glass.isHidden = hidden }
+        // WeChat hides and re-shows the native bar around a navigation
+        // transition. Hiding the replacement on isHidden would punch a hole in
+        // the bar, so follow the frame instead.
+        let hidden = bar.isCustomizing || opacity <= 0.005 ||
+            (!isWeChat && (bar.isHidden || !win.bounds.intersects(targetInWindow))) ||
+            (isWeChat && !win.bounds.insetBy(dx: -40, dy: -400).intersects(targetInWindow))
+        if glass.isHidden != hidden {
+            glass.isHidden = hidden
+            if hidden { NGSystemTabNote("glass-hidden-presentation", bar) }
+        }
         if !hidden {
             if glass.alpha != opacity { glass.alpha = opacity }
             if lastSyncFrame != target {
@@ -199,7 +222,9 @@ private struct TabData: Equatable {
         nativeMask.frame = bar.bounds
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
-        glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
+        let hidden = isWeChat ? (bar.isCustomizing || presentedAlpha <= 0.005)
+                              : (bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005)
+        if glass.isHidden != hidden { glass.isHidden = hidden }
         glass.alpha = presentedAlpha
         CATransaction.commit()
         glass.isUserInteractionEnabled = !glass.isHidden && bar.isUserInteractionEnabled
@@ -318,6 +343,21 @@ private struct TabData: Equatable {
 
     @objc(suspend:) static func suspend(_ bar: UITabBar) {
         states.object(forKey: bar)?.suspend()
+    }
+
+    static func isWeChatTabBar(_ bar: UITabBar) -> Bool {
+        guard let cls = NSClassFromString("MMTabBar") else { return false }
+        return bar.isKind(of: cls)
+    }
+
+    @objc(syncBar:) static func syncBar(_ bar: UITabBar) {
+        guard Thread.isMainThread, !NGSystemTabIsCapturing() else { return }
+        states.object(forKey: bar)?.preserveReplacement(bar)
+    }
+
+    @objc(maskForBar:) static func maskForBar(_ bar: UITabBar) -> CALayer? {
+        guard let state = states.object(forKey: bar), state.isPresented else { return nil }
+        return state.nativeMask
     }
 
     @objc(detach:) static func detach(_ bar: UITabBar) {
