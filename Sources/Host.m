@@ -12,7 +12,6 @@
 + (void)detach:(UITabBar *)bar;
 + (void)suspend:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
-+ (void)weChatPopStarted:(UITabBar *)bar;
 @end
 
 typedef UIView *(*NGHitIMP)(UITabBar *, SEL, CGPoint, UIEvent *);
@@ -332,14 +331,48 @@ static void NGSetHiddenMM(UITabBar *bar, SEL cmd, BOOL hidden) {
     if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) [NGSystemTabsBridge update:bar];
 }
 
+static BOOL NGIsWeChatTabBar(UITabBar *bar) {
+    static Class cls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cls = NSClassFromString(@"MMTabBar"); });
+    return cls && [bar isKindOfClass:cls];
+}
+
+static UINavigationController *NGWeChatSelectedNav(UITabBar *bar) {
+    if (!NGIsWeChatTabBar(bar)) return nil;
+    UIResponder *responder = (UIResponder *)bar;
+    while ((responder = responder.nextResponder)) {
+        if ([responder isKindOfClass:UITabBarController.class]) {
+            UIViewController *selected = ((UITabBarController *)responder).selectedViewController;
+            if ([selected isKindOfClass:UINavigationController.class]) {
+                return (UINavigationController *)selected;
+            }
+            return nil;
+        }
+    }
+    return nil;
+}
+
+UIView *NGWeChatRootHostView(UITabBar *bar) {
+    UINavigationController *nav = NGWeChatSelectedNav(bar);
+    UIViewController *root = nav.viewControllers.firstObject;
+    if (!root || !root.isViewLoaded) return nil;
+    UIView *view = root.view;
+    if (!view || view.bounds.size.width <= 0 || view.bounds.size.height <= 0) return nil;
+    return view;
+}
+
+BOOL NGWeChatIsInSecondaryOrTransition(UITabBar *bar) {
+    UINavigationController *nav = NGWeChatSelectedNav(bar);
+    if (!nav) return NO;
+    return nav.viewControllers.count > 1 || nav.transitionCoordinator != nil;
+}
+
 // WeChat's MMTabBar builds its own transition snapshot by rendering its native
 // subviews directly, bypassing bar.layer.mask and flashing the native bar when
 // popping back to the main tab. Return a transparent stand-in while overlaid.
 static UIView *NGSnapshotMM(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
     if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) {
-        if (bar.frame.origin.x < -50.0) {
-            [NGSystemTabsBridge weChatPopStarted:bar];
-        }
         UIView *blank = [[UIView alloc] initWithFrame:bar.frame];
         blank.backgroundColor = UIColor.clearColor;
         blank.opaque = NO;

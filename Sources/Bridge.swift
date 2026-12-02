@@ -68,7 +68,7 @@ private struct TabData: Equatable {
     private var presentationLink: CADisplayLink?
     private var presentationTicker: SystemTabsPresentationTicker?
     private var lastSyncFrame: CGRect = .null
-    private var wechatPopUntil: CFTimeInterval = 0
+    var rootHosted = false
 
     init(_ bar: UITabBar) {
         native = bar
@@ -105,44 +105,28 @@ private struct TabData: Equatable {
         lastSyncFrame = .null
     }
 
-    func beginWeChatPop(_ bar: UITabBar) {
-        guard isPresented, glass.superview != nil, glass.ngHostFrame.width > 0 else { return }
-        wechatPopUntil = ProcessInfo.processInfo.systemUptime + 0.45
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        glass.frame = glass.ngHostFrame
-        lastSyncFrame = glass.ngHostFrame
-        glass.alpha = 1
-        glass.isHidden = false
-        CATransaction.commit()
-    }
-
-    private func isWeChatPopping(_ bar: UITabBar) -> Bool {
-        guard wechatPopUntil > 0 else { return false }
-        let now = ProcessInfo.processInfo.systemUptime
-        if now >= wechatPopUntil || (!bar.isHidden && abs(bar.frame.minX) <= 1) {
-            wechatPopUntil = 0
-            return false
-        }
-        return true
-    }
-
     fileprivate func syncPresentation() {
+        if rootHosted {
+            guard let bar = native, bar.window != nil else { return }
+            if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
+            if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
+            let inNav = NGWeChatIsInSecondaryOrTransition(bar)
+            let hidden = inNav ? false : (bar.isHidden || bar.isCustomizing || bar.alpha <= 0.005)
+            if glass.isHidden != hidden { glass.isHidden = hidden }
+            if !hidden {
+                if glass.alpha != 1 { glass.alpha = 1 }
+                if glass.ngHostFrame.width > 0 && glass.frame != glass.ngHostFrame {
+                    glass.frame = glass.ngHostFrame
+                    lastSyncFrame = glass.ngHostFrame
+                }
+            }
+            glass.isUserInteractionEnabled = !hidden && !inNav && bar.isUserInteractionEnabled
+            return
+        }
         guard let bar = native, let parent = bar.superview, glass.superview === parent,
               let win = bar.window else {
             stopPresentationTracking()
             glass.isHidden = true
-            return
-        }
-        if isWeChatPopping(bar) {
-            if glass.isHidden { glass.isHidden = false }
-            if glass.alpha != 1 { glass.alpha = 1 }
-            if lastSyncFrame != glass.ngHostFrame {
-                glass.frame = glass.ngHostFrame
-                lastSyncFrame = glass.ngHostFrame
-            }
-            if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
-            if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
             return
         }
         let model = bar.layer
@@ -178,7 +162,11 @@ private struct TabData: Equatable {
             NGSystemTabNote("replacement-metal-ready", self.native)
         }
         UIView.performWithoutAnimation {
-            parent.insertSubview(glass, aboveSubview: bar)
+            if rootHosted {
+                parent.addSubview(glass)
+            } else {
+                parent.insertSubview(glass, aboveSubview: bar)
+            }
             reveal(in: bar)
         }
         timer = Timer(timeInterval: 1.0 / 12, repeats: true) { [weak self] _ in
@@ -222,6 +210,29 @@ private struct TabData: Equatable {
     func preserveReplacement(_ bar: UITabBar) {
         guard isPresented, glass.superview != nil else { return }
         syncAppearance(from: bar)
+        if rootHosted {
+            let inNav = NGWeChatIsInSecondaryOrTransition(bar)
+            let hidden = inNav ? false : (bar.isHidden || bar.isCustomizing || bar.alpha <= 0.005)
+            if !hidden, let host = glass.superview, host.subviews.last !== glass {
+                host.bringSubviewToFront(glass)
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            nativeMask.frame = bar.bounds
+            if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
+            glass.isHidden = hidden
+            if !hidden {
+                glass.alpha = 1
+                if glass.ngHostFrame.width > 0 {
+                    glass.frame = glass.ngHostFrame
+                    lastSyncFrame = glass.ngHostFrame
+                }
+            }
+            CATransaction.commit()
+            glass.isUserInteractionEnabled = !hidden && !inNav && bar.isUserInteractionEnabled
+            if bar.window != nil { startPresentationTracking() } else { stopPresentationTracking() }
+            return
+        }
         if let parent = bar.superview, glass.superview === parent,
            let originalIndex = parent.subviews.firstIndex(where: { $0 === bar }),
            let replacementIndex = parent.subviews.firstIndex(where: { $0 === glass }),
@@ -232,16 +243,9 @@ private struct TabData: Equatable {
         CATransaction.setDisableActions(true)
         nativeMask.frame = bar.bounds
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
-        if isWeChatPopping(bar) {
-            glass.isHidden = false
-            glass.alpha = 1
-            glass.frame = glass.ngHostFrame
-            lastSyncFrame = glass.ngHostFrame
-        } else {
-            let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
-            glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
-            glass.alpha = presentedAlpha
-        }
+        let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
+        glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
+        glass.alpha = presentedAlpha
         CATransaction.commit()
         glass.isUserInteractionEnabled = !glass.isHidden && bar.isUserInteractionEnabled
         if bar.window != nil { startPresentationTracking() } else { stopPresentationTracking() }
@@ -249,8 +253,10 @@ private struct TabData: Equatable {
 
     func suspend() {
         stopPresentationTracking()
-        glass.isHidden = true
-        glass.isUserInteractionEnabled = false
+        if !rootHosted {
+            glass.isHidden = true
+            glass.isUserInteractionEnabled = false
+        }
     }
 
     func detach() {
@@ -392,9 +398,23 @@ private struct TabData: Equatable {
         guard let win = bar.window, let parent = bar.superview else {
             previous?.suspend(); return
         }
-        if let previous, previous.glass.superview !== parent {
-            previous.glass.removeFromSuperview()
-            parent.insertSubview(previous.glass, aboveSubview: bar)
+        let weChatHost = NGWeChatRootHostView(bar)
+        let isRootHosted = weChatHost != nil
+        let hostParent = weChatHost ?? parent
+        if let previous {
+            if isRootHosted {
+                if weChatHost?.window === win, previous.glass.superview !== hostParent {
+                    UIView.performWithoutAnimation {
+                        previous.glass.removeFromSuperview()
+                        hostParent.addSubview(previous.glass)
+                    }
+                    previous.rootHosted = true
+                }
+            } else if previous.glass.superview !== parent {
+                previous.glass.removeFromSuperview()
+                parent.insertSubview(previous.glass, aboveSubview: bar)
+                previous.rootHosted = false
+            }
         }
         previous?.preserveReplacement(bar)
         // Native selection can synchronously trigger layout. Reassert the mask,
@@ -405,8 +425,11 @@ private struct TabData: Equatable {
         guard UIApplication.shared.applicationState != .background,
               !bar.isHidden, !bar.isCustomizing,
               bar.isUserInteractionEnabled else { return }
+        if isRootHosted {
+            guard weChatHost?.window === win, !NGWeChatIsInSecondaryOrTransition(bar) else { return }
+        }
         guard previous != nil || (!UIAccessibility.isVoiceOverRunning && !UIAccessibility.isReduceTransparencyEnabled) else { return }
-        guard let frame = layoutFrame(for: bar, in: win, parent: parent) else {
+        guard let frame = layoutFrame(for: bar, in: win, parent: hostParent) else {
             NGSystemTabNote("geometry-update-deferred", bar); return
         }
         guard let items = bar.items, let buttons = NGSystemTabControls(bar, items.count) else {
@@ -435,17 +458,18 @@ private struct TabData: Equatable {
             NGSystemTabNote("tab-content-update-deferred", bar); return
         }
         let state: SystemTabsState
-        if let previous, previous.glass.superview === parent {
+        if let previous, previous.glass.superview === hostParent {
             state = previous
         } else {
             detach(bar)
             state = SystemTabsState(bar)
+            state.rootHosted = isRootHosted
             states.setObject(state, forKey: bar)
             state.glass.selectedIndex = index
             state.glass.preferredItemWidth = 66
             state.glass.ngHostFrame = frame
             state.apply(tabs, index: index, bar: bar, frame: frame)
-            state.attach(to: bar, in: parent, at: frame)
+            state.attach(to: bar, in: hostParent, at: frame)
             return
         }
         state.apply(tabs, index: index, bar: bar, frame: frame)
@@ -454,9 +478,5 @@ private struct TabData: Equatable {
     @objc(usesOverlay:) static func usesOverlay(_ bar: UITabBar) -> Bool {
         guard let state = states.object(forKey: bar) else { return false }
         return state.glass.superview != nil && bar.layer.mask === state.nativeMask
-    }
-
-    @objc(weChatPopStarted:) static func weChatPopStarted(_ bar: UITabBar) {
-        states.object(forKey: bar)?.beginWeChatPop(bar)
     }
 }

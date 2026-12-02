@@ -13,4 +13,6 @@ void NGSystemTabCaptureEnd(void);
 BOOL NGSystemTabIsCapturing(void);
 void NGSystemTabNote(NSString *reason, UITabBar * _Nullable bar);
 NSString * _Nullable NGTabResourceBundlePath(void);
+UIView * _Nullable NGWeChatRootHostView(UITabBar *bar);
+BOOL NGWeChatIsInSecondaryOrTransition(UITabBar *bar);
 NS_ASSUME_NONNULL_END
