@@ -68,12 +68,6 @@ private struct TabData: Equatable {
     private var presentationLink: CADisplayLink?
     private var presentationTicker: SystemTabsPresentationTicker?
     private var lastSyncFrame: CGRect = .null
-    private var barHiddenSince: CFTimeInterval?
-    private var lastGoodFrame: CGRect = .null
-    fileprivate var hostAnchor: CGPoint?
-    private var lastParkedAt: CFTimeInterval?
-    private var lastPresentedOrigin: CGPoint?
-    private var lastPresentedAt: CFTimeInterval?
 
     init(_ bar: UITabBar) {
         native = bar
@@ -110,101 +104,28 @@ private struct TabData: Equatable {
         lastSyncFrame = .null
     }
 
-    private func ngTreeSnapshot(_ parent: UIView) -> String {
-        parent.subviews.suffix(7).map { view in
-            let name = NSStringFromClass(type(of: view))
-            return "\(name)[\(Int(view.frame.minX)),\(Int(view.frame.minY)) \(Int(view.frame.width))x\(Int(view.frame.height)) h\(view.isHidden ? 1 : 0) a\(String(format: "%.2f", Double(view.alpha)))]"
-        }.joined(separator: " ")
-    }
-
     fileprivate func syncPresentation() {
         guard let bar = native, let parent = bar.superview, glass.superview === parent,
               let win = bar.window else {
             stopPresentationTracking()
             glass.isHidden = true
-            if let bar = native {
-                NGSystemTabTrace("diag-sync-bailed", bar,
-                                 "parent=\(bar.superview != nil) sameParent=\(glass.superview === bar.superview) window=\(bar.window != nil) barHidden=\(bar.isHidden)")
-            }
             return
         }
         let model = bar.layer
         let presentation = model.presentation()
         let origin = presentation?.frame.origin ?? model.frame.origin
         let opacity = CGFloat(presentation?.opacity ?? model.opacity)
-        let anchor = hostAnchor ?? model.frame.origin
-        let target = glass.ngHostFrame.offsetBy(dx: origin.x - anchor.x,
-                                                dy: origin.y - anchor.y)
+        let target = glass.ngHostFrame.offsetBy(dx: origin.x - model.frame.minX,
+                                                dy: origin.y - model.frame.minY)
         let targetInWindow = parent.convert(target, to: win)
-        let mmClass = NSClassFromString("MMTabBar")
-        let weChat = mmClass.map { bar.isKind(of: $0) } ?? false
-
-        // WeChat hides the real bar for a moment in the middle of push/pop and
-        // animates its own snapshot of the bar instead. Collapsing our glass on
-        // that flag is exactly what made the native bar show first and ours
-        // second. Keep our bar alive for a short grace window; a bar that stays
-        // hidden (chat page) still collapses.
-        let now = ProcessInfo.processInfo.systemUptime
-        if abs(model.frame.minX) > 50 || abs(bar.frame.minX) > 50 { lastParkedAt = now }
-        if bar.isHidden {
-            if barHiddenSince == nil {
-                barHiddenSince = now
-                if weChat {
-                    NGSystemTabTrace("diag-bar-hidden", bar,
-                                     "parent=" + ngTreeSnapshot(parent) + " || win=" + ngTreeSnapshot(win))
-                }
-            }
-        } else {
-            barHiddenSince = nil
-        }
-        let hiddenFor = barHiddenSince.map { now - $0 } ?? 0
-        // A pop parks the bar off-screen a beat before hiding it; a push to the
-        // chat page does not. Only that case keeps our bar alive, otherwise the
-        // chat page showed our bar for 400 ms and it vanished again.
-        let parkedRecently = lastParkedAt.map { now - $0 < 0.35 } ?? false
-        let graceWhileHidden = weChat && hiddenFor < 0.4 && parkedRecently
-        let offscreen = !win.bounds.intersects(targetInWindow)
-        var hidden = bar.isCustomizing || opacity <= 0.005 || (bar.isHidden && !graceWhileHidden)
-        if !hidden && offscreen { hidden = !graceWhileHidden }
-
-        // WeChat parks the real bar at x = -430 for a moment while it rebuilds
-        // its own copy, then snaps it straight back. Those are instantaneous
-        // frame jumps, not an animation — its presentation layer never moves —
-        // so following them made our bar swing in from the left and back. Hold
-        // our frame perfectly still and let the page do the moving.
-        var frozen = false
-        if weChat && (abs(model.frame.minX) > 50 || (bar.isHidden && parkedRecently)) {
-            frozen = true
-            hidden = false
-            if glass.frame != glass.ngHostFrame {
-                glass.frame = glass.ngHostFrame
-                lastSyncFrame = glass.ngHostFrame
-            }
-        }
-        if glass.isHidden != hidden {
-            glass.isHidden = hidden
-            NGSystemTabTrace(hidden ? "diag-glass-hide" : "diag-glass-show", bar,
-                             String(format: "hidden=%d barHidden=%d alpha=%.2f sameParent=%d target=%.1f,%.1f %.1fx%.1f maskOurs=%d hiddenFor=%.0fms",
-                                    hidden ? 1 : 0, bar.isHidden ? 1 : 0, Double(opacity),
-                                    glass.superview === parent ? 1 : 0,
-                                    Double(targetInWindow.origin.x), Double(targetInWindow.origin.y),
-                                    Double(targetInWindow.size.width), Double(targetInWindow.size.height),
-                                    bar.layer.mask === nativeMask ? 1 : 0,
-                                    Double(hiddenFor * 1000))
-                             + " tree=" + ngTreeSnapshot(parent))
-        }
-        if !hidden && !frozen {
-            // While WeChat parks the real bar off-screen and animates its copy,
-            // keep our bar frozen at the last on-screen position instead of
-            // following it out of the window.
-            let held = bar.isHidden && offscreen && lastGoodFrame != .null
-            let frame = held ? lastGoodFrame : target
+        let hidden = bar.isHidden || bar.isCustomizing || opacity <= 0.005 || !win.bounds.intersects(targetInWindow)
+        if glass.isHidden != hidden { glass.isHidden = hidden }
+        if !hidden {
             if glass.alpha != opacity { glass.alpha = opacity }
-            if lastSyncFrame != frame {
-                glass.frame = frame
-                lastSyncFrame = frame
+            if lastSyncFrame != target {
+                glass.frame = target
+                lastSyncFrame = target
             }
-            if !held { lastGoodFrame = target }
         }
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
@@ -264,22 +185,6 @@ private struct TabData: Equatable {
         if glass.overrideUserInterfaceStyle != style { glass.overrideUserInterfaceStyle = style }
     }
 
-    private func wantsHidden(_ bar: UITabBar, opacity: CGFloat) -> Bool {
-        if bar.isCustomizing || opacity <= 0.005 { return true }
-        guard bar.isHidden else {
-            barHiddenSince = nil
-            return false
-        }
-        let now = ProcessInfo.processInfo.systemUptime
-        if abs(bar.frame.minX) > 50 { lastParkedAt = now }
-        if barHiddenSince == nil { barHiddenSince = now }
-        let hiddenFor = now - (barHiddenSince ?? now)
-        let mm = NSClassFromString("MMTabBar")
-        let weChat = mm.map { bar.isKind(of: $0) } ?? false
-        let parkedRecently = lastParkedAt.map { now - $0 < 0.35 } ?? false
-        return !(weChat && hiddenFor < 0.4 && parkedRecently)
-    }
-
     func preserveReplacement(_ bar: UITabBar) {
         guard isPresented, glass.superview != nil else { return }
         syncAppearance(from: bar)
@@ -288,15 +193,13 @@ private struct TabData: Equatable {
            let replacementIndex = parent.subviews.firstIndex(where: { $0 === glass }),
            replacementIndex <= originalIndex {
             parent.insertSubview(glass, aboveSubview: bar)
-            NGSystemTabTrace("diag-reordered", bar,
-                             "glass=\(replacementIndex) bar=\(originalIndex) siblings=\(parent.subviews.count)")
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         nativeMask.frame = bar.bounds
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
         let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
-        glass.isHidden = wantsHidden(bar, opacity: presentedAlpha)
+        glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
         glass.alpha = presentedAlpha
         CATransaction.commit()
         glass.isUserInteractionEnabled = !glass.isHidden && bar.isUserInteractionEnabled
@@ -326,10 +229,7 @@ private struct TabData: Equatable {
 
     func apply(_ tabs: [TabData], index: Int, bar: UITabBar, frame: CGRect) {
         // Do not write geometry during Theseus's press / stretch transform.
-        if glass.ngHostFrame != frame {
-            glass.ngApplyHostFrame(frame)
-            hostAnchor = bar.frame.origin
-        }
+        if glass.ngHostFrame != frame { glass.ngApplyHostFrame(frame) }
         if nativeMask.frame != bar.bounds {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -428,21 +328,11 @@ private struct TabData: Equatable {
     private static func layoutFrame(for bar: UITabBar, in win: UIWindow, parent: UIView) -> CGRect? {
         let box = bar.convert(bar.bounds, to: win)
         let visibleBottom = win.bounds.maxY
-        let ok = win.traitCollection.userInterfaceIdiom == .phone
-            && box.width.isFinite && box.height.isFinite && box.minX.isFinite && box.minY.isFinite
-            && box.width >= 260 && box.width >= win.bounds.width * 0.90
-            && box.height >= 40 && box.height <= 112
-            && box.intersects(win.bounds) && abs(box.maxY - visibleBottom) <= 12
-        guard ok else {
-            NGSystemTabTrace("diag-geometry-reject", bar,
-                             String(format: "box=%.1f,%.1f %.1fx%.1f win=%.0fx%.0f safeBottom=%.1f parent=%@",
-                                    Double(box.origin.x), Double(box.origin.y),
-                                    Double(box.size.width), Double(box.size.height),
-                                    Double(win.bounds.width), Double(win.bounds.height),
-                                    Double(win.safeAreaInsets.bottom),
-                                    NSStringFromClass(type(of: parent))))
-            return nil
-        }
+        guard win.traitCollection.userInterfaceIdiom == .phone,
+              box.width.isFinite, box.height.isFinite, box.minX.isFinite, box.minY.isFinite,
+              box.width >= 260, box.width >= win.bounds.width * 0.90,
+              box.height >= 40, box.height <= 112,
+              box.intersects(win.bounds), abs(box.maxY - visibleBottom) <= 12 else { return nil }
         let y = min(box.maxY, visibleBottom) - win.safeAreaInsets.bottom + 5 - 63
         let rect = CGRect(x: box.minX + 14, y: y, width: box.width - 28, height: 63)
         let result = parent.convert(rect, from: win)
@@ -473,13 +363,7 @@ private struct TabData: Equatable {
         // or presentation alpha during a tab transition never restores native UI.
         guard UIApplication.shared.applicationState != .background,
               !bar.isHidden, !bar.isCustomizing,
-              bar.isUserInteractionEnabled else {
-            if previous != nil, let mm = NSClassFromString("MMTabBar"), bar.isKind(of: mm) {
-                NGSystemTabTrace("diag-update-suppressed", bar,
-                                 "appState=\(UIApplication.shared.applicationState == .background ? 1 : 0) barHidden=\(bar.isHidden) customizing=\(bar.isCustomizing) interactive=\(bar.isUserInteractionEnabled)")
-            }
-            return
-        }
+              bar.isUserInteractionEnabled else { return }
         guard previous != nil || (!UIAccessibility.isVoiceOverRunning && !UIAccessibility.isReduceTransparencyEnabled) else { return }
         guard let frame = layoutFrame(for: bar, in: win, parent: parent) else {
             NGSystemTabNote("geometry-update-deferred", bar); return
@@ -519,7 +403,6 @@ private struct TabData: Equatable {
             state.glass.selectedIndex = index
             state.glass.preferredItemWidth = 66
             state.glass.ngHostFrame = frame
-            state.hostAnchor = bar.frame.origin
             state.apply(tabs, index: index, bar: bar, frame: frame)
             state.attach(to: bar, in: parent, at: frame)
             return

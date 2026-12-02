@@ -60,36 +60,9 @@ void NGSystemTabNote(NSString *reason, UITabBar *bar) {
     if (!counts) counts = [NSMutableDictionary dictionary];
     NSString *key = [NSString stringWithFormat:@"%@/%@", reason, bar ? NSStringFromClass(object_getClass(bar)) : @"process"];
     NSInteger count = [counts[key] integerValue];
-    if (count >= 200) return;
+    if (count >= 8) return;
     counts[key] = @(count + 1);
     NSString *line = [NSString stringWithFormat:@"%@ %@ bars=%lu selected=%@ view=%.0fx%.0f\n", [NSDate date], key, (unsigned long)bar.items.count, bar.selectedItem ? @"yes" : @"no", bar.bounds.size.width, bar.bounds.size.height];
-    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/TheseusSystemTabs.log"];
-    NSFileManager *fm = NSFileManager.defaultManager;
-    [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
-    NSFileHandle *fd = [NSFileHandle fileHandleForWritingAtPath:path];
-    @try { [fd seekToEndOfFile]; [fd writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; } @catch (NSException *e) { (void)e; }
-    [fd closeFile];
-}
-
-// Diagnostic channel. Identical behaviour to NGSystemTabNote, but keeps the
-// sub-second ordering and a free-form detail string so one reproduction is
-// enough to name the exact cause instead of guessing.
-void NGSystemTabTrace(NSString *reason, UITabBar *bar, NSString *detail) {
-    static NSMutableDictionary<NSString *, NSNumber *> *counts;
-    static NSDateFormatter *formatter;
-    static dispatch_once_t once;
-    if (!NSThread.isMainThread) return;
-    dispatch_once(&once, ^{
-        formatter = [NSDateFormatter new];
-        formatter.dateFormat = @"HH:mm:ss.SSS";
-    });
-    if (!counts) counts = [NSMutableDictionary dictionary];
-    NSString *key = [NSString stringWithFormat:@"%@/%@", reason, bar ? NSStringFromClass(object_getClass(bar)) : @"process"];
-    NSInteger count = [counts[key] integerValue];
-    if (count >= 400) return;
-    counts[key] = @(count + 1);
-    NSString *line = [NSString stringWithFormat:@"%@ %@ %@\n", [formatter stringFromDate:[NSDate date]], key, detail ?: @""];
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/TheseusSystemTabs.log"];
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
@@ -350,123 +323,6 @@ static void NGWindowMM(UITabBar *bar, SEL cmd) {
     }
 }
 
-// ---- Diagnosis only: report the native bar's own mutations ----
-static BOOL NGIsWeChatBar(UITabBar *bar) {
-    static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cls = NSClassFromString(@"MMTabBar"); });
-    return cls && [bar isKindOfClass:cls];
-}
-
-// ---- Diagnosis only: who copies or re-masks the bar ----
-static IMP NGOrigLayerRender;
-static IMP NGOrigSnapshotRequest;
-static IMP NGOrigResizableSnapshotRequest;
-
-static void NGRenderLog(CALayer *layer, SEL cmd, CGContextRef ctx) {
-    id owner = layer.delegate;
-    if ([owner isKindOfClass:UITabBar.class] && NGIsWeChatBar((UITabBar *)owner)) {
-        NGSystemTabTrace(@"diag-render", (UITabBar *)owner, @"layer render requested");
-    }
-    if (NGOrigLayerRender) ((void (*)(id, SEL, CGContextRef))NGOrigLayerRender)(layer, cmd, ctx);
-}
-
-static id NGSnapshotRequestLog(UIView *view, SEL cmd, BOOL afterUpdates) {
-    UITabBar *owner = [view isKindOfClass:UITabBar.class] ? (UITabBar *)view : nil;
-    if (!owner) {
-        for (UIView *p = view.superview; p; p = p.superview) {
-            if ([p isKindOfClass:UITabBar.class]) { owner = (UITabBar *)p; break; }
-        }
-    }
-    if (owner && NGIsWeChatBar(owner)) {
-        NGSystemTabTrace(@"diag-snapshot", owner,
-                         [NSString stringWithFormat:@"source=%@ after=%d blanked", NSStringFromClass(object_getClass(view)), afterUpdates]);
-        // WeChat builds its own copy of the bar for the push/pop animation with
-        // a layer render, which ignores the bar's mask and leaks the native bar
-        // into the transition. Hand back a transparent stand-in of the same size.
-        UIView *blank = [[UIView alloc] initWithFrame:view.bounds];
-        blank.backgroundColor = UIColor.clearColor;
-        blank.userInteractionEnabled = NO;
-        return blank;
-    }
-    return NGOrigSnapshotRequest ? ((id (*)(id, SEL, BOOL))NGOrigSnapshotRequest)(view, cmd, afterUpdates) : nil;
-}
-
-static UIView *NGResizableSnapshotRequestLog(UIView *view, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets insets) {
-    UITabBar *owner = [view isKindOfClass:UITabBar.class] ? (UITabBar *)view : nil;
-    if (!owner) {
-        for (UIView *p = view.superview; p; p = p.superview) {
-            if ([p isKindOfClass:UITabBar.class]) { owner = (UITabBar *)p; break; }
-        }
-    }
-    if (owner && NGIsWeChatBar(owner)) {
-        NGSystemTabTrace(@"diag-snapshot-rect", owner,
-                         [NSString stringWithFormat:@"source=%@ rect=%.0f,%.0f %.0fx%.0f", NSStringFromClass(object_getClass(view)),
-                          rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]);
-    }
-    if (NGOrigResizableSnapshotRequest) {
-        return ((id (*)(id, SEL, CGRect, BOOL, UIEdgeInsets))NGOrigResizableSnapshotRequest)(view, cmd, rect, afterUpdates, insets);
-    }
-    return nil;
-}
-
-static IMP NGMMOrigSetHiddenLog;
-static IMP NGMMOrigSetFrameLog;
-static IMP NGMMOrigMovedToSuperview;
-
-static void NGSetHiddenLog(UITabBar *bar, SEL cmd, BOOL hidden) {
-    if (NGMMOrigSetHiddenLog) ((void (*)(id, SEL, BOOL))NGMMOrigSetHiddenLog)(bar, cmd, hidden);
-    if (NGIsWeChatBar(bar)) NGSystemTabTrace(@"diag-setHidden", bar, hidden ? @"hidden=YES" : @"hidden=NO");
-}
-
-static void NGSetFrameLog(UITabBar *bar, SEL cmd, CGRect frame) {
-    if (NGMMOrigSetFrameLog) ((void (*)(id, SEL, CGRect))NGMMOrigSetFrameLog)(bar, cmd, frame);
-    if (NGIsWeChatBar(bar)) {
-        NGSystemTabTrace(@"diag-setFrame", bar, [NSString stringWithFormat:@"%.1f,%.1f %.1fx%.1f",
-                                                frame.origin.x, frame.origin.y, frame.size.width, frame.size.height]);
-    }
-}
-
-static void NGMovedToSuperviewLog(UITabBar *bar, SEL cmd) {
-    if (NGMMOrigMovedToSuperview) ((void (*)(id, SEL))NGMMOrigMovedToSuperview)(bar, cmd);
-    if (NGIsWeChatBar(bar)) {
-        UIView *parent = bar.superview;
-        NGSystemTabTrace(@"diag-superview", bar, [NSString stringWithFormat:@"parent=%@ alpha=%.2f",
-                                                 parent ? NSStringFromClass(object_getClass(parent)) : @"nil",
-                                                 bar.alpha]);
-    }
-}
-
-static void NGInstallAnyReturning(Class cls, SEL sel, IMP replacement, IMP *original, unsigned expectedArgs, char expectedReturn) {
-    Method method = class_getInstanceMethod(cls, sel);
-    if (!method || *original) return;
-    if (method_getNumberOfArguments(method) != expectedArgs) return;
-    char ret[8] = {0};
-    method_getReturnType(method, ret, sizeof(ret));
-    if (ret[0] != expectedReturn) return;
-    IMP impl = method_getImplementation(method);
-    if (!impl || impl == replacement) return;
-    *original = impl;
-    if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
-        *original = method_setImplementation(method, replacement);
-    }
-}
-
-static void NGInstallAny(Class cls, SEL sel, IMP replacement, IMP *original, unsigned expectedArgs) {
-    Method method = class_getInstanceMethod(cls, sel);
-    if (!method || *original) return;
-    if (method_getNumberOfArguments(method) != expectedArgs) return;
-    char ret[8] = {0};
-    method_getReturnType(method, ret, sizeof(ret));
-    if (ret[0] != 'v') return;
-    IMP impl = method_getImplementation(method);
-    if (!impl || impl == replacement) return;
-    *original = impl;
-    if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
-        *original = method_setImplementation(method, replacement);
-    }
-}
-
 static void NGInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs) {
     Method method = class_getInstanceMethod(cls, sel);
     if (*original || !method || method_getNumberOfArguments(method) != nargs) return;
@@ -502,14 +358,6 @@ static void NGInstallAll(void) {
         if (class_getMethodImplementation(custom, @selector(didMoveToWindow)) != (IMP)NGWindow) {
             NGInstall(custom, @selector(didMoveToWindow), (IMP)NGWindowMM, &NGMMOrigWindow, 2);
         }
-        // Diagnosis only: log what WeChat does to its own bar around a
-        // navigation transition. No behaviour is changed here.
-        NGInstallAny(custom, @selector(setHidden:), (IMP)NGSetHiddenLog, &NGMMOrigSetHiddenLog, 3);
-        NGInstallAny(custom, NSSelectorFromString(@"setFrame:"), (IMP)NGSetFrameLog, &NGMMOrigSetFrameLog, 3);
-        NGInstallAny(custom, @selector(didMoveToSuperview), (IMP)NGMovedToSuperviewLog, &NGMMOrigMovedToSuperview, 2);
-        NGInstallAnyReturning(CALayer.class, NSSelectorFromString(@"renderInContext:"), (IMP)NGRenderLog, &NGOrigLayerRender, 3, 'v');
-        NGInstallAnyReturning(custom, @selector(snapshotViewAfterScreenUpdates:), (IMP)NGSnapshotRequestLog, &NGOrigSnapshotRequest, 3, '@');
-        NGInstallAnyReturning(custom, @selector(resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:), (IMP)NGResizableSnapshotRequestLog, &NGOrigResizableSnapshotRequest, 5, '@');
     }
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }

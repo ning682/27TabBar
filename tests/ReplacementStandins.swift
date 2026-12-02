@@ -130,5 +130,4 @@ func NGActivateSystemTabControl(_ bar: UITabBar, _ control: UIView, _ index: Int
     return true
 }
 func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}
-func NGSystemTabTrace(_ reason: String, _ bar: UITabBar?, _ detail: String?) {}
 func NGSystemTabIsCapturing() -> Bool { false }
