@@ -45,14 +45,6 @@ class UIView: NSObject {
     var overrideUserInterfaceStyle = Style.unspecified
     var semanticContentAttribute = Semantic.unspecified
     var tintColor: UIColor! = .blue
-    func addSubview(_ view: UIView) {
-        view.removeFromSuperview()
-        subviews.append(view); view.superview = self; view.window = window
-    }
-    func bringSubviewToFront(_ view: UIView) {
-        guard let i = subviews.firstIndex(where: { $0 === view }) else { return }
-        subviews.remove(at: i); subviews.append(view)
-    }
     func insertSubview(_ view: UIView, aboveSubview sibling: UIView) {
         view.removeFromSuperview()
         let i = subviews.firstIndex(where: { $0 === sibling }) ?? subviews.count-1
@@ -139,5 +131,7 @@ func NGActivateSystemTabControl(_ bar: UITabBar, _ control: UIView, _ index: Int
 }
 func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}
 func NGSystemTabIsCapturing() -> Bool { false }
-func NGWeChatRootHostView(_ bar: UITabBar) -> UIView? { nil }
-func NGWeChatIsInSecondaryOrTransition(_ bar: UITabBar) -> Bool { false }
+func NGIsWeChatTabBar(_ bar: UITabBar) -> Bool { false }
+func NGWeChatCaptureGlassImage(_ glass: UIView) -> UIImage? { nil }
+func NGWeChatBuildSnapshotContainer(_ containerFrame: CGRect, _ image: UIImage?, _ imageFrame: CGRect) -> UIView { UIView() }
+func NGWeChatBuildSnapshotImage(_ barSize: CGSize, _ image: UIImage?, _ imageFrame: CGRect) -> UIImage? { nil }

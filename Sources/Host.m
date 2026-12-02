@@ -12,6 +12,9 @@
 + (void)detach:(UITabBar *)bar;
 + (void)suspend:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
++ (void)prepareWeChatSnapshot:(UITabBar *)bar;
++ (UIView *)weChatSnapshotViewForBar:(UITabBar *)bar containerFrame:(CGRect)containerFrame cropOrigin:(CGPoint)cropOrigin;
++ (UIImage * _Nullable)weChatSnapshotImageForBar:(UITabBar *)bar;
 @end
 
 typedef UIView *(*NGHitIMP)(UITabBar *, SEL, CGPoint, UIEvent *);
@@ -312,6 +315,71 @@ static IMP NGMMOrigWindow;
 static IMP NGMMOrigSetHidden;
 static IMP NGMMOrigSnapshot;
 static IMP NGMMOrigResizableSnapshot;
+static IMP NGCUtilityOrigSnap;
+
+BOOL NGIsWeChatTabBar(UITabBar *bar) {
+    static Class cls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cls = NSClassFromString(@"MMTabBar"); });
+    return cls && [bar isKindOfClass:cls];
+}
+
+UIImage *NGWeChatCaptureGlassImage(UIView *glass) {
+    if (!NSThread.isMainThread || !glass || glass.hidden || glass.alpha <= 0.95) return nil;
+    UIWindow *win = glass.window;
+    if (!win || CGRectIsEmpty(glass.bounds)) return nil;
+    CGRect rect = [glass convertRect:glass.bounds toView:win];
+    if (CGRectIsEmpty(rect) || !CGRectContainsRect(win.bounds, rect)) return nil;
+    UIView *hit = [win hitTest:CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect)) withEvent:nil];
+    if (hit && ![hit isDescendantOfView:glass]) return nil;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = win.screen.scale;
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:rect.size format:format];
+    NGSystemTabCaptureBegin();
+    __block BOOL drawn = NO;
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        (void)context;
+        UIBezierPath *pill = [UIBezierPath bezierPathWithRoundedRect:(CGRect){CGPointZero, rect.size}
+                                                        cornerRadius:rect.size.height * 0.5];
+        [pill addClip];
+        drawn = [win drawViewHierarchyInRect:CGRectOffset(win.bounds, -rect.origin.x, -rect.origin.y)
+                          afterScreenUpdates:NO];
+    }];
+    NGSystemTabCaptureEnd();
+    return drawn ? image : nil;
+}
+
+UIImage *NGWeChatBuildSnapshotImage(CGSize barSize, UIImage *image, CGRect imageFrame) {
+    if (!image || barSize.width <= 0 || barSize.height <= 0 ||
+        imageFrame.size.width <= 0 || imageFrame.size.height <= 0) return nil;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = image.scale > 0 ? image.scale : UIScreen.mainScreen.scale;
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:barSize format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        (void)context;
+        [image drawInRect:imageFrame];
+    }];
+}
+
+UIView *NGWeChatBuildSnapshotContainer(CGRect containerFrame, UIImage *image, CGRect imageFrame) {
+    UIView *container = [[UIView alloc] initWithFrame:containerFrame];
+    container.backgroundColor = UIColor.clearColor;
+    container.opaque = NO;
+    container.clipsToBounds = NO;
+    container.userInteractionEnabled = NO;
+    container.accessibilityElementsHidden = YES;
+    if (image && imageFrame.size.width > 0 && imageFrame.size.height > 0) {
+        UIImageView *iv = [[UIImageView alloc] initWithImage:image];
+        iv.frame = imageFrame;
+        iv.backgroundColor = UIColor.clearColor;
+        iv.opaque = NO;
+        iv.userInteractionEnabled = NO;
+        [container addSubview:iv];
+    }
+    return container;
+}
 
 static void NGLayoutMM(UITabBar *bar, SEL cmd) {
     if (NGMMOrigLayout) ((void (*)(id, SEL))NGMMOrigLayout)(bar, cmd);
@@ -327,71 +395,45 @@ static void NGWindowMM(UITabBar *bar, SEL cmd) {
 }
 
 static void NGSetHiddenMM(UITabBar *bar, SEL cmd, BOOL hidden) {
+    if (hidden && NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) {
+        [NGSystemTabsBridge prepareWeChatSnapshot:bar];
+    }
     if (NGMMOrigSetHidden) ((void (*)(id, SEL, BOOL))NGMMOrigSetHidden)(bar, cmd, hidden);
     if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) [NGSystemTabsBridge update:bar];
 }
 
-static BOOL NGIsWeChatTabBar(UITabBar *bar) {
-    static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cls = NSClassFromString(@"MMTabBar"); });
-    return cls && [bar isKindOfClass:cls];
-}
-
-static UINavigationController *NGWeChatSelectedNav(UITabBar *bar) {
-    if (!NGIsWeChatTabBar(bar)) return nil;
-    UIResponder *responder = (UIResponder *)bar;
-    while ((responder = responder.nextResponder)) {
-        if ([responder isKindOfClass:UITabBarController.class]) {
-            UIViewController *selected = ((UITabBarController *)responder).selectedViewController;
-            if ([selected isKindOfClass:UINavigationController.class]) {
-                return (UINavigationController *)selected;
-            }
-            return nil;
-        }
-    }
-    return nil;
-}
-
-UIView *NGWeChatRootHostView(UITabBar *bar) {
-    UINavigationController *nav = NGWeChatSelectedNav(bar);
-    UIViewController *root = nav.viewControllers.firstObject;
-    if (!root || !root.isViewLoaded) return nil;
-    UIView *view = root.view;
-    if (!view || view.bounds.size.width <= 0 || view.bounds.size.height <= 0) return nil;
-    return view;
-}
-
-BOOL NGWeChatIsInSecondaryOrTransition(UITabBar *bar) {
-    UINavigationController *nav = NGWeChatSelectedNav(bar);
-    if (!nav) return NO;
-    return nav.viewControllers.count > 1 || nav.transitionCoordinator != nil;
-}
-
 // WeChat's MMTabBar builds its own transition snapshot by rendering its native
-// subviews directly, bypassing bar.layer.mask and flashing the native bar when
-// popping back to the main tab. Return a transparent stand-in while overlaid.
+// subviews directly, bypassing bar.layer.mask. Supply a container carrying our
+// cached 27TabBar glass snapshot so the bar stays attached to Home during push/pop.
 static UIView *NGSnapshotMM(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
     if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) {
-        UIView *blank = [[UIView alloc] initWithFrame:bar.frame];
-        blank.backgroundColor = UIColor.clearColor;
-        blank.opaque = NO;
-        blank.userInteractionEnabled = NO;
-        return blank;
+        [NGSystemTabsBridge prepareWeChatSnapshot:bar];
+        return [NGSystemTabsBridge weChatSnapshotViewForBar:bar containerFrame:bar.frame cropOrigin:CGPointZero];
     }
     return NGMMOrigSnapshot ? ((UIView *(*)(id, SEL, BOOL))NGMMOrigSnapshot)(bar, cmd, afterUpdates) : nil;
 }
 
 static UIView *NGResizableSnapshotMM(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets) {
     if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) {
-        UIView *blank = [[UIView alloc] initWithFrame:CGRectMake(0, 0, rect.size.width, rect.size.height)];
-        blank.backgroundColor = UIColor.clearColor;
-        blank.opaque = NO;
-        blank.userInteractionEnabled = NO;
-        return blank;
+        [NGSystemTabsBridge prepareWeChatSnapshot:bar];
+        return [NGSystemTabsBridge weChatSnapshotViewForBar:bar
+                                             containerFrame:CGRectMake(0, 0, rect.size.width, rect.size.height)
+                                                 cropOrigin:rect.origin];
     }
     return NGMMOrigResizableSnapshot
         ? ((UIView *(*)(id, SEL, CGRect, BOOL, UIEdgeInsets))NGMMOrigResizableSnapshot)(bar, cmd, rect, afterUpdates, capInsets)
+        : nil;
+}
+
+static UIImage *NGCUtilitySnap(id cls, SEL cmd, UIView *view, BOOL opaque, BOOL checkCustom, BOOL renderWithLayer) {
+    if (NSThread.isMainThread && [view isKindOfClass:UITabBar.class] && NGIsWeChatTabBar((UITabBar *)view) &&
+        [NGSystemTabsBridge usesOverlay:(UITabBar *)view]) {
+        [NGSystemTabsBridge prepareWeChatSnapshot:(UITabBar *)view];
+        UIImage *img = [NGSystemTabsBridge weChatSnapshotImageForBar:(UITabBar *)view];
+        if (img) return img;
+    }
+    return NGCUtilityOrigSnap
+        ? ((UIImage *(*)(id, SEL, UIView *, BOOL, BOOL, BOOL))NGCUtilityOrigSnap)(cls, cmd, view, opaque, checkCustom, renderWithLayer)
         : nil;
 }
 
@@ -448,6 +490,12 @@ static void NGInstallAll(void) {
         NGInstallChecked(custom, @selector(snapshotViewAfterScreenUpdates:), (IMP)NGSnapshotMM, &NGMMOrigSnapshot, 3, '@');
         NGInstallChecked(custom, @selector(resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:),
                          (IMP)NGResizableSnapshotMM, &NGMMOrigResizableSnapshot, 5, '@');
+        Class cUtil = NSClassFromString(@"CUtility");
+        if (cUtil) {
+            NGInstallChecked(object_getClass(cUtil),
+                             NSSelectorFromString(@"snapshotForUIView:opaque:checkCustomImpl:renderWithLayer:"),
+                             (IMP)NGCUtilitySnap, &NGCUtilityOrigSnap, 6, '@');
+        }
     }
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
