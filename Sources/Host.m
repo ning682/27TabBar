@@ -12,6 +12,7 @@
 + (void)detach:(UITabBar *)bar;
 + (void)suspend:(UITabBar *)bar;
 + (BOOL)usesOverlay:(UITabBar *)bar;
++ (void)weChatPopStarted:(UITabBar *)bar;
 @end
 
 typedef UIView *(*NGHitIMP)(UITabBar *, SEL, CGPoint, UIEvent *);
@@ -336,6 +337,9 @@ static void NGSetHiddenMM(UITabBar *bar, SEL cmd, BOOL hidden) {
 // popping back to the main tab. Return a transparent stand-in while overlaid.
 static UIView *NGSnapshotMM(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
     if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) {
+        if (bar.frame.origin.x < -50.0) {
+            [NGSystemTabsBridge weChatPopStarted:bar];
+        }
         UIView *blank = [[UIView alloc] initWithFrame:bar.frame];
         blank.backgroundColor = UIColor.clearColor;
         blank.opaque = NO;

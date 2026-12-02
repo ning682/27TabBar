@@ -68,6 +68,7 @@ private struct TabData: Equatable {
     private var presentationLink: CADisplayLink?
     private var presentationTicker: SystemTabsPresentationTicker?
     private var lastSyncFrame: CGRect = .null
+    private var wechatPopUntil: CFTimeInterval = 0
 
     init(_ bar: UITabBar) {
         native = bar
@@ -104,11 +105,44 @@ private struct TabData: Equatable {
         lastSyncFrame = .null
     }
 
+    func beginWeChatPop(_ bar: UITabBar) {
+        guard isPresented, glass.superview != nil, glass.ngHostFrame.width > 0 else { return }
+        wechatPopUntil = ProcessInfo.processInfo.systemUptime + 0.45
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glass.frame = glass.ngHostFrame
+        lastSyncFrame = glass.ngHostFrame
+        glass.alpha = 1
+        glass.isHidden = false
+        CATransaction.commit()
+    }
+
+    private func isWeChatPopping(_ bar: UITabBar) -> Bool {
+        guard wechatPopUntil > 0 else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now >= wechatPopUntil || (!bar.isHidden && abs(bar.frame.minX) <= 1) {
+            wechatPopUntil = 0
+            return false
+        }
+        return true
+    }
+
     fileprivate func syncPresentation() {
         guard let bar = native, let parent = bar.superview, glass.superview === parent,
               let win = bar.window else {
             stopPresentationTracking()
             glass.isHidden = true
+            return
+        }
+        if isWeChatPopping(bar) {
+            if glass.isHidden { glass.isHidden = false }
+            if glass.alpha != 1 { glass.alpha = 1 }
+            if lastSyncFrame != glass.ngHostFrame {
+                glass.frame = glass.ngHostFrame
+                lastSyncFrame = glass.ngHostFrame
+            }
+            if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
+            if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
             return
         }
         let model = bar.layer
@@ -198,9 +232,16 @@ private struct TabData: Equatable {
         CATransaction.setDisableActions(true)
         nativeMask.frame = bar.bounds
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask }
-        let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
-        glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
-        glass.alpha = presentedAlpha
+        if isWeChatPopping(bar) {
+            glass.isHidden = false
+            glass.alpha = 1
+            glass.frame = glass.ngHostFrame
+            lastSyncFrame = glass.ngHostFrame
+        } else {
+            let presentedAlpha = CGFloat(bar.layer.presentation()?.opacity ?? Float(bar.alpha))
+            glass.isHidden = bar.isHidden || bar.isCustomizing || presentedAlpha <= 0.005
+            glass.alpha = presentedAlpha
+        }
         CATransaction.commit()
         glass.isUserInteractionEnabled = !glass.isHidden && bar.isUserInteractionEnabled
         if bar.window != nil { startPresentationTracking() } else { stopPresentationTracking() }
@@ -413,5 +454,9 @@ private struct TabData: Equatable {
     @objc(usesOverlay:) static func usesOverlay(_ bar: UITabBar) -> Bool {
         guard let state = states.object(forKey: bar) else { return false }
         return state.glass.superview != nil && bar.layer.mask === state.nativeMask
+    }
+
+    @objc(weChatPopStarted:) static func weChatPopStarted(_ bar: UITabBar) {
+        states.object(forKey: bar)?.beginWeChatPop(bar)
     }
 }
