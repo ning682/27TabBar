@@ -309,6 +309,9 @@ static void NGSelected(UITabBar *bar, SEL cmd, UITabBarItem *item) {
 // hooks above never run for it. Install the same notifications on that class.
 static IMP NGMMOrigLayout;
 static IMP NGMMOrigWindow;
+static IMP NGMMOrigSetHidden;
+static IMP NGMMOrigSnapshot;
+static IMP NGMMOrigResizableSnapshot;
 
 static void NGLayoutMM(UITabBar *bar, SEL cmd) {
     if (NGMMOrigLayout) ((void (*)(id, SEL))NGMMOrigLayout)(bar, cmd);
@@ -320,6 +323,52 @@ static void NGWindowMM(UITabBar *bar, SEL cmd) {
     if (NGIsBaseBar(bar)) {
         if (!bar.window) [NGSystemTabsBridge suspend:bar];
         else [NGSystemTabsBridge update:bar];
+    }
+}
+
+static void NGSetHiddenMM(UITabBar *bar, SEL cmd, BOOL hidden) {
+    if (NGMMOrigSetHidden) ((void (*)(id, SEL, BOOL))NGMMOrigSetHidden)(bar, cmd, hidden);
+    if (NGIsBaseBar(bar) && !NGSystemTabIsCapturing()) [NGSystemTabsBridge update:bar];
+}
+
+// WeChat's MMTabBar builds its own transition snapshot by rendering its native
+// subviews directly, bypassing bar.layer.mask and flashing the native bar when
+// popping back to the main tab. Return a transparent stand-in while overlaid.
+static UIView *NGSnapshotMM(UITabBar *bar, SEL cmd, BOOL afterUpdates) {
+    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) {
+        UIView *blank = [[UIView alloc] initWithFrame:bar.frame];
+        blank.backgroundColor = UIColor.clearColor;
+        blank.opaque = NO;
+        blank.userInteractionEnabled = NO;
+        return blank;
+    }
+    return NGMMOrigSnapshot ? ((UIView *(*)(id, SEL, BOOL))NGMMOrigSnapshot)(bar, cmd, afterUpdates) : nil;
+}
+
+static UIView *NGResizableSnapshotMM(UITabBar *bar, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets) {
+    if (NGIsBaseBar(bar) && [NGSystemTabsBridge usesOverlay:bar]) {
+        UIView *blank = [[UIView alloc] initWithFrame:CGRectMake(0, 0, rect.size.width, rect.size.height)];
+        blank.backgroundColor = UIColor.clearColor;
+        blank.opaque = NO;
+        blank.userInteractionEnabled = NO;
+        return blank;
+    }
+    return NGMMOrigResizableSnapshot
+        ? ((UIView *(*)(id, SEL, CGRect, BOOL, UIEdgeInsets))NGMMOrigResizableSnapshot)(bar, cmd, rect, afterUpdates, capInsets)
+        : nil;
+}
+
+static void NGInstallChecked(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs, char retType) {
+    Method method = class_getInstanceMethod(cls, sel);
+    if (*original || !method || method_getNumberOfArguments(method) != nargs) return;
+    char ret[8] = {0};
+    method_getReturnType(method, ret, sizeof(ret));
+    if (ret[0] != retType) return;
+    IMP impl = method_getImplementation(method);
+    if (!impl || impl == replacement) return;
+    *original = impl;
+    if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(method))) {
+        *original = method_setImplementation(method, replacement);
     }
 }
 
@@ -358,6 +407,10 @@ static void NGInstallAll(void) {
         if (class_getMethodImplementation(custom, @selector(didMoveToWindow)) != (IMP)NGWindow) {
             NGInstall(custom, @selector(didMoveToWindow), (IMP)NGWindowMM, &NGMMOrigWindow, 2);
         }
+        NGInstallChecked(custom, @selector(setHidden:), (IMP)NGSetHiddenMM, &NGMMOrigSetHidden, 3, 'v');
+        NGInstallChecked(custom, @selector(snapshotViewAfterScreenUpdates:), (IMP)NGSnapshotMM, &NGMMOrigSnapshot, 3, '@');
+        NGInstallChecked(custom, @selector(resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:),
+                         (IMP)NGResizableSnapshotMM, &NGMMOrigResizableSnapshot, 5, '@');
     }
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
