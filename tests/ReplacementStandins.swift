@@ -131,7 +131,3 @@ func NGActivateSystemTabControl(_ bar: UITabBar, _ control: UIView, _ index: Int
 }
 func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}
 func NGSystemTabIsCapturing() -> Bool { false }
-func NGIsWeChatTabBar(_ bar: UITabBar) -> Bool { false }
-func NGWeChatCaptureGlassImage(_ glass: UIView) -> UIImage? { nil }
-func NGWeChatBuildSnapshotContainer(_ containerFrame: CGRect, _ image: UIImage?, _ imageFrame: CGRect) -> UIView { UIView() }
-func NGWeChatBuildSnapshotImage(_ barSize: CGSize, _ image: UIImage?, _ imageFrame: CGRect) -> UIImage? { nil }

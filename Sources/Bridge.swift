@@ -68,9 +68,6 @@ private struct TabData: Equatable {
     private var presentationLink: CADisplayLink?
     private var presentationTicker: SystemTabsPresentationTicker?
     private var lastSyncFrame: CGRect = .null
-    private var cachedSnapshotImage: UIImage?
-    private var cachedSnapshotRectInBar: CGRect = .null
-    private var snapshotCapturedAt: CFTimeInterval = 0
 
     init(_ bar: UITabBar) {
         native = bar
@@ -161,12 +158,6 @@ private struct TabData: Equatable {
             RunLoop.main.add(timer, forMode: .common)
         }
         startPresentationTracking()
-        if NGIsWeChatTabBar(bar) {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.generation == mount, let bar = self.native else { return }
-                self.captureWeChatSnapshot(bar, force: true)
-            }
-        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, self.generation == mount, !self.metalPresented else { return }
             NGSystemTabNote("replacement-using-own-material", self.native)
@@ -259,71 +250,17 @@ private struct TabData: Equatable {
                 glass.items = tabs.map { $0.makeItem() }
             }
             data = tabs
-            if NGIsWeChatTabBar(bar) { snapshotCapturedAt = 0 }
         }
-        if !activationPending {
-            let changedSelection = glass.selectedIndex != index
-            glass.ngApplySelection(index)
-            if changedSelection && NGIsWeChatTabBar(bar) { snapshotCapturedAt = 0 }
-        }
+        if !activationPending { glass.ngApplySelection(index) }
         // Sample while a scroll view behind the bar is moving. Update stable
         // content at a slower cadence (e.g. badges, asynchronously loaded cells).
         guard !glass.ngHostIsInteracting else { return }
-        if NGIsWeChatTabBar(bar) {
-            if abs(bar.frame.minX) <= 1, glass.superview === bar.superview {
-                cachedSnapshotRectInBar = CGRect(x: frame.minX - bar.frame.minX,
-                                                 y: frame.minY - bar.frame.minY,
-                                                 width: frame.width,
-                                                 height: frame.height)
-            }
-            captureWeChatSnapshot(bar, force: false)
-        }
         refreshTick = (refreshTick + 1) % 8
         let scroll = sampleScroll(in: bar)
         if scroll != scrollSample || refreshTick == 0 {
             scrollSample = scroll
             glass.invalidateBackground()
         }
-    }
-
-    func captureWeChatSnapshot(_ bar: UITabBar, force: Bool) {
-        guard NGIsWeChatTabBar(bar), isPresented, !glass.isHidden, glass.alpha > 0.95,
-              !glass.ngHostIsInteracting, glass.window != nil, abs(bar.frame.minX) <= 1 else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        if !force, cachedSnapshotImage != nil, now - snapshotCapturedAt < 0.4 { return }
-        if glass.superview === bar.superview, glass.ngHostFrame.width > 0, glass.ngHostFrame.height > 0 {
-            cachedSnapshotRectInBar = CGRect(x: glass.ngHostFrame.minX - bar.frame.minX,
-                                             y: glass.ngHostFrame.minY - bar.frame.minY,
-                                             width: glass.ngHostFrame.width,
-                                             height: glass.ngHostFrame.height)
-        }
-        if let image = NGWeChatCaptureGlassImage(glass) {
-            cachedSnapshotImage = image
-            snapshotCapturedAt = now
-        }
-    }
-
-    func weChatSnapshotRect(for bar: UITabBar) -> CGRect {
-        if !cachedSnapshotRectInBar.isNull, cachedSnapshotRectInBar.width > 0, cachedSnapshotRectInBar.height > 0 {
-            return cachedSnapshotRectInBar
-        }
-        if glass.ngHostFrame.width > 0, glass.ngHostFrame.height > 0 {
-            return CGRect(x: glass.ngHostFrame.minX - bar.frame.minX,
-                          y: glass.ngHostFrame.minY - bar.frame.minY,
-                          width: glass.ngHostFrame.width,
-                          height: glass.ngHostFrame.height)
-        }
-        return .zero
-    }
-
-    func weChatSnapshotView(for bar: UITabBar, containerFrame: CGRect, cropOrigin: CGPoint) -> UIView {
-        let rect = weChatSnapshotRect(for: bar).offsetBy(dx: -cropOrigin.x, dy: -cropOrigin.y)
-        return NGWeChatBuildSnapshotContainer(containerFrame, cachedSnapshotImage, rect)
-    }
-
-    func weChatSnapshotImage(for bar: UITabBar) -> UIImage? {
-        let rect = weChatSnapshotRect(for: bar)
-        return NGWeChatBuildSnapshotImage(bar.bounds.size, cachedSnapshotImage, rect)
     }
 
     private func sampleScroll(in bar: UITabBar) -> [ObjectIdentifier: CGPoint] {
@@ -476,21 +413,5 @@ private struct TabData: Equatable {
     @objc(usesOverlay:) static func usesOverlay(_ bar: UITabBar) -> Bool {
         guard let state = states.object(forKey: bar) else { return false }
         return state.glass.superview != nil && bar.layer.mask === state.nativeMask
-    }
-
-    @objc(prepareWeChatSnapshot:) static func prepareWeChatSnapshot(_ bar: UITabBar) {
-        states.object(forKey: bar)?.captureWeChatSnapshot(bar, force: true)
-    }
-
-    @objc(weChatSnapshotViewForBar:containerFrame:cropOrigin:)
-    static func weChatSnapshotView(for bar: UITabBar, containerFrame: CGRect, cropOrigin: CGPoint) -> UIView {
-        guard let state = states.object(forKey: bar) else {
-            return NGWeChatBuildSnapshotContainer(containerFrame, nil, .zero)
-        }
-        return state.weChatSnapshotView(for: bar, containerFrame: containerFrame, cropOrigin: cropOrigin)
-    }
-
-    @objc(weChatSnapshotImageForBar:) static func weChatSnapshotImage(for bar: UITabBar) -> UIImage? {
-        states.object(forKey: bar)?.weChatSnapshotImage(for: bar)
     }
 }
