@@ -73,6 +73,7 @@ class UIView: NSObject {
     static func performWithoutAnimation(_ block: () -> Void) { block() }
 }
 class TheseusView: UIView {
+    var continuousUpdate = false
     func pauseRendering() {}
     func resumeRendering() {}
     func ngPrepareReplacement() {}
