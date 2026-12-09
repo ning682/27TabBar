@@ -12,6 +12,11 @@ extension Bundle {
     static let hasTabMetalResources = resourceBundle?.url(forResource: "default", withExtension: "metallib") != nil
 }
 
+private let ngIsWeChatHost: Bool = {
+    guard let id = Bundle.main.bundleIdentifier else { return false }
+    return id == "com.tencent.xin" || id.hasPrefix("com.tencent.xin.")
+}()
+
 private struct TabData: Equatable {
     let identity: ObjectIdentifier
     let title: String?
@@ -656,7 +661,10 @@ private struct TabData: Equatable {
             glass.semanticContentAttribute = bar.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
         }
         syncAppearance(from: bar)
-        if glass.selectedTintColor != bar.tintColor { glass.selectedTintColor = bar.tintColor }
+        let selectedTint: UIColor = ngIsWeChatHost
+            ? (bar.traitCollection.userInterfaceStyle == .dark ? .white : .black)
+            : bar.tintColor
+        if glass.selectedTintColor != selectedTint { glass.selectedTintColor = selectedTint }
         let unselected = bar.unselectedItemTintColor ?? TheseusTabBar.nativeUnselectedTint
         if glass.unselectedTintColor != unselected { glass.unselectedTintColor = unselected }
         if tabs != data {

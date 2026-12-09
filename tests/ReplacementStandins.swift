@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 
 struct AutoMask: OptionSet { let rawValue: Int }
-class UIColor: NSObject { static let clear = UIColor(); static let blue = UIColor() }
+class UIColor: NSObject { static let clear = UIColor(); static let blue = UIColor(); static let black = UIColor(); static let white = UIColor() }
 class UIImage: NSObject { enum Mode { case alwaysTemplate }; func withRenderingMode(_ mode: Mode) -> UIImage { self } }
 struct CAFrameRateRange {
     var minimum: Float
