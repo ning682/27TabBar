@@ -4,16 +4,29 @@ import CoreGraphics
 struct AutoMask: OptionSet { let rawValue: Int }
 class UIColor: NSObject { static let clear = UIColor(); static let blue = UIColor() }
 class UIImage: NSObject { enum Mode { case alwaysTemplate }; func withRenderingMode(_ mode: Mode) -> UIImage { self } }
+struct CAFrameRateRange {
+    var minimum: Float
+    var maximum: Float
+    var preferred: Float?
+    init(minimum: Float, maximum: Float, preferred: Float? = nil) {
+        self.minimum = minimum; self.maximum = maximum; self.preferred = preferred
+    }
+}
 class CALayer: NSObject {
     var mask: CALayer?
     var frame = CGRect.zero
     var backgroundColor: NSObject?
     var opacity: Float = 1
+    var isHidden = false
+    weak var superlayer: CALayer?
     func presentation() -> CALayer? { self }
+    func animationKeys() -> [String]? { nil }
+    func removeAllAnimations() {}
 }
 extension UIColor { var cgColor: NSObject { self } }
 final class CADisplayLink {
     var preferredFramesPerSecond = 60
+    var preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
     init(target: Any, selector: Selector) {}
     func add(to: RunLoop, forMode: RunLoop.Mode) {}
     func invalidate() {}
@@ -28,9 +41,11 @@ enum Style { case unspecified, light, dark }
 enum Semantic { case unspecified, forceLeftToRight, forceRightToLeft }
 enum Idiom { case phone, pad }
 class Traits { var userInterfaceIdiom = Idiom.phone; var userInterfaceStyle = Style.light }
+class UIGestureRecognizer: NSObject { var isEnabled = true }
 class UIView: NSObject {
     var frame = CGRect.zero
     var bounds = CGRect.zero
+    var transform = CGAffineTransform.identity
     var alpha: CGFloat = 1
     var isHidden = false
     var isUserInteractionEnabled = true
@@ -40,6 +55,7 @@ class UIView: NSObject {
     weak var superview: UIView?
     weak var window: UIWindow?
     var subviews: [UIView] = []
+    var gestureRecognizers: [UIGestureRecognizer]? = nil
     var traitCollection = Traits()
     var effectiveUserInterfaceLayoutDirection = Direction.leftToRight
     var overrideUserInterfaceStyle = Style.unspecified
@@ -56,8 +72,18 @@ class UIView: NSObject {
     func convert(_ r: CGRect, from v: UIView?) -> CGRect { r }
     static func performWithoutAnimation(_ block: () -> Void) { block() }
 }
+class TheseusView: UIView {
+    func pauseRendering() {}
+    func resumeRendering() {}
+    func ngPrepareReplacement() {}
+}
 class UIViewController { var viewIfLoaded: UIView? }
 class UIWindow: UIView { var rootViewController: UIViewController?; var safeAreaInsets = (bottom: CGFloat(34), top: CGFloat(0)) }
+class UIScene: NSObject {
+    enum ActivationState { case unattached, foregroundActive, foregroundInactive, background }
+    var activationState = ActivationState.foregroundActive
+}
+class UIWindowScene: UIScene { var windows: [UIWindow] = [] }
 class UIScrollView: UIView { var contentOffset = CGPoint.zero }
 class UIControl: UIView { var isEnabled = true; var isSelected = false; var nativeTitle: String?; var nativeImage: UIImage?; var accessibilityLabel: String? }
 class UITabBarItem: NSObject {
@@ -88,12 +114,16 @@ class TheseusTabBar: UIView {
     func ngPrepareReplacement() { prepared += 1 }
     func ngRefreshItems(_ newItems: [TheseusTabBarItem], changed: [Int]) { items = newItems }
     func ngApplySelection(_ index: Int) { if selectedIndex != index { selectedIndex = index } }
+    func ngCancelInteractionIfNeeded() { ngHostIsInteracting = false }
+    func ngHealStuckInteraction() { ngHostIsInteracting = false }
     func invalidateBackground() { invalidations += 1 }
 }
 class UIApplication {
     static let shared = UIApplication()
     enum State { case active, background }
     var applicationState = State.active
+    var connectedScenes: Set<UIScene> = []
+    var windows: [UIWindow] = []
     static let didBecomeActiveNotification = Notification.Name("active")
     static let didEnterBackgroundNotification = Notification.Name("background")
     static let protectedDataDidBecomeAvailableNotification = Notification.Name("unlock")
@@ -110,7 +140,11 @@ func NGSystemTabButtonTitle(_ control: UIView, _ badge: String?) -> String? {
     guard let control = control as? UIControl else { return nil }
     return control.nativeTitle == badge ? nil : control.nativeTitle
 }
+func NGSystemTabImageIsVisible(_ image: UIImage?) -> Bool { image != nil }
 func NGSystemTabButtonImage(_ control: UIView) -> UIImage? { (control as? UIControl)?.nativeImage }
+func NGSystemTabBarIconForTab(_ bar: UITabBar, _ control: UIView, _ index: Int, _ count: Int) -> UIImage? {
+    NGSystemTabButtonImage(control)
+}
 func NGSystemTabControlSelected(_ control: UIView) -> Bool { (control as? UIControl)?.isSelected ?? false }
 func NGSystemTabControlEnabled(_ control: UIView) -> Bool { (control as? UIControl)?.isEnabled ?? true }
 func NGSystemTabSelectedIndex(_ bar: UITabBar, _ controls: [UIView]) -> Int {
@@ -131,3 +165,5 @@ func NGActivateSystemTabControl(_ bar: UITabBar, _ control: UIView, _ index: Int
 }
 func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}
 func NGSystemTabIsCapturing() -> Bool { false }
+func NGSystemTabWatchBarLayer(_ bar: UITabBar, _ mask: CALayer) {}
+func NGSystemTabUnwatchBarLayer(_ bar: UITabBar) {}
