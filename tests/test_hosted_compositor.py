@@ -33,6 +33,7 @@ final class Glass {
     var isHidden = true, continuousUpdate = false
     var alpha: CGFloat = 1
     func pauseRendering() { continuousUpdate = false }
+    func ngInvalidateBackdropStrip() {}
 }
 final class Driver { func stop() {} }
 final class LensMorphAnimator {
