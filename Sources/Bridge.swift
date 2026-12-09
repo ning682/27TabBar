@@ -13,8 +13,11 @@ extension Bundle {
 }
 
 private let ngIsWeChatHost: Bool = {
+    if Bundle.main.executableURL?.lastPathComponent == "WeChat" { return true }
+    if NSClassFromString("MMTabBar") != nil { return true }
     guard let id = Bundle.main.bundleIdentifier else { return false }
     return id == "com.tencent.xin" || id.hasPrefix("com.tencent.xin.")
+        || (id.hasPrefix("com.tencent.") && id.hasSuffix(".xin"))
 }()
 
 private struct TabData: Equatable {
@@ -41,9 +44,11 @@ private struct TabData: Equatable {
         let itemSelectedImage = NGSystemTabImageIsVisible(item.selectedImage) ? item.selectedImage : nil
         let needsRendered = (selected && itemSelectedImage == nil) || (!selected && itemImage == nil)
         let rendered = needsRendered ? NGSystemTabBarIconForTab(bar, control, index, count) : nil
-        icon = itemImage ?? (selected ? nil : rendered) ?? prev?.icon
+        let rawIcon = itemImage ?? (selected ? nil : rendered) ?? prev?.icon
             ?? (rendered ?? itemSelectedImage)?.withRenderingMode(.alwaysTemplate)
-        selectedIcon = itemSelectedImage ?? (selected ? rendered : nil) ?? prev?.selectedIcon
+        let rawSelectedIcon = itemSelectedImage ?? (selected ? rendered : nil) ?? prev?.selectedIcon
+        icon = ngIsWeChatHost ? rawIcon?.withRenderingMode(.alwaysTemplate) : rawIcon
+        selectedIcon = ngIsWeChatHost ? rawSelectedIcon?.withRenderingMode(.alwaysTemplate) : rawSelectedIcon
         accessibility = item.accessibilityLabel ?? (control as? UIControl)?.accessibilityLabel
         badge = item.badgeValue
         badgeColor = item.badgeColor
