@@ -20,7 +20,7 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.5'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6'
     for file in [*ROOT.glob('tools/*.py'), *ROOT.glob('tests/*.py')]:
         ast.parse(file.read_text(), filename=str(file))
     bridge = (ROOT/'Sources/Bridge.swift').read_text()
@@ -51,7 +51,7 @@ def check():
         else:
             raise AssertionError('Missing upstream anchors accepted')
         changed = {p.name for p in a.glob('*.swift') if p.read_bytes() != next((ROOT/'Vendor/Theseus/Sources').rglob(p.name)).read_bytes()}
-        assert changed == {'TheseusTabBar.swift','TheseusRenderer.swift','TheseusView.swift','CaptureCompensation.swift','BackgroundCaptureDraw.swift','ViewLayerCapture.swift','VisualEffectFallback.swift'}
+        assert changed == {'TheseusTabBar.swift','TheseusRenderer.swift','TheseusView.swift','CaptureCompensation.swift','BackgroundCaptureDraw.swift','ViewLayerCapture.swift','VisualEffectFallback.swift','DisplayLinkDriver.swift','LensMorph.swift','TheseusTextureCache.swift'}
         tab = (a/'TheseusTabBar.swift').read_text()
         renderer = (a/'TheseusRenderer.swift').read_text()
         surface = (a/'TheseusView.swift').read_text()
@@ -110,7 +110,7 @@ def check():
         assert 'glassView.ngNonblockingRendering = ngUseHostPosition' in setup
         assert 'config.edgeEffects.rimGlow = 0.25' in setup
         assert 'config.edgeEffects.glareIntensity = 0.12' in setup
-        assert 'if let bar = ngExcludedBar { glassView.setCaptureExcludedViews([bar]) }' in setup
+        assert 'glassView.setCaptureExcludedViews([self, ngExcludedBar].compactMap { $0 })' in setup
         assert 'glassView.captureWillBegin' in setup and 'glassView.captureDidEnd' in setup
         assert 'lensConfig.lensFill = 1' not in setup
         assert 'contentView.bringSubviewToFront(glassView)' in setup
@@ -122,9 +122,9 @@ def check():
         assert shrink.index('let shown =') < shrink.index('stopLensStretch()')
         assert 'releaseFrame = shown' in shrink and 'animationBase = base' in shrink
         assert 'LensMorph.transform(mapping: animationBase, onto: frame)' in shrink
-        assert 'if let bar = ngExcludedBar { glassView.setCaptureExcludedViews([bar]) }' in setup
+        assert 'glassView.setCaptureExcludedViews([self, ngExcludedBar].compactMap { $0 })' in setup
         assert 'ngUseHostPosition ? contentView : theseusSourceView?.superview' in tab
-        assert 'if let bar = ngExcludedBar { theseusView?.setCaptureExcludedViews([bar]) }' in tab
+        assert 'else if let bar = ngExcludedBar { theseusView?.setCaptureExcludedViews([bar]) }' in tab
         assert 'ngEnableSolidSelection()' in tab and 'UIColor(white: tone, alpha: 1)' in surface
         assert 'sourceView = nil' in surface and 'renderer = nil' in surface
         assert 'ngCapsuleBackdrop' not in setup and 'solidBackdrop' not in renderer and 'ngCapsuleBackdrop' not in surface
@@ -188,6 +188,7 @@ def check():
         assert 'fade.fromValue = previous' in solid and 'fade.toValue = fill.cgColor' in solid
         assert 'captureSnapshot = nil\n        captureSnapshotOverride = nil' in surface
         assert 'metalLayerView?.alpha = 0' in surface and 'metalLayerView?.alpha = 1' in surface
+        assert 'CachedBackdropStrip' in (a/'BackgroundCaptureDraw.swift').read_text()
         # Exercise real ar/tar writer with explicit fixture bytes for both path variants.
         # These fixture archives are never copied to dist or presented as installable.
         for arch in ('arm64','arm64e'):
@@ -232,6 +233,12 @@ def check():
                 assert result.returncode == 0, result.stdout
                 for name, data in files.items():
                     assert (install/name).read_bytes() == data
+    host_m = (ROOT/'Sources/Host.m').read_text()
+    for token in ('pthread_main_np()', 'NGActivePortalCountAtomic', 'NGSystemTabWatchBarLayer',
+                  'NGSnapshotView', 'NGSystemTabBarIconForTab'):
+        assert token in host_m, token
+    assert 'I27TB' not in host_m and 'I27TB' not in bridge
+    assert 'RunLoop.main.add(next, forMode: hosted ? .default : .common)' in bridge
     workflow = (ROOT/'.github/workflows/build.yml').read_text()
     assert 'workflow_dispatch:' in workflow and '  push:' not in workflow and '  pull_request:' not in workflow
     print(json.dumps({'vendor_files':37,'staged_swift':33,'shader_sha256':hashlib.sha256(original).hexdigest(),

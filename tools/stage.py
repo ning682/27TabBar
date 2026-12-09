@@ -9,6 +9,7 @@ import hosted_compositor
 import hosted_motion
 import platter_edges
 import stability
+import lens_backdrop_patch
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / 'Vendor/Theseus'
@@ -840,11 +841,15 @@ def stage(dst):
                'BackgroundCaptureDraw.swift':lambda s: adapted_capture(s, 'CGRect(x: 0, y: 0, width: width, height: height)'),
                'ViewLayerCapture.swift':lambda s: adapted_capture(s, 'CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight)')}
     dst.mkdir(parents=True,exist_ok=True)
+    staged = {}
     for p in sorted((VENDOR/'Sources/Theseus').rglob('*.swift')):
         s = p.read_text()
         if p.name in patches:
             s = patches[p.name](s)
-        (dst/p.name).write_text(s)
+        staged[p.name] = s
+    staged = lens_backdrop_patch.apply_lens_backdrop_patch(staged)
+    for name, s in sorted(staged.items()):
+        (dst/name).write_text(s)
     if len(list(dst.glob('*.swift'))) != 33:
         raise SystemExit('Unexpected Swift source count')
 

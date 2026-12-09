@@ -1,9 +1,12 @@
+#pragma once
 #import <UIKit/UIKit.h>
 
 NS_ASSUME_NONNULL_BEGIN
 NSArray<UIView *> * _Nullable NGSystemTabControls(UITabBar *bar, NSInteger expectedCount);
 NSString * _Nullable NGSystemTabButtonTitle(UIView *control, NSString * _Nullable badgeValue);
+BOOL NGSystemTabImageIsVisible(UIImage * _Nullable image);
 UIImage * _Nullable NGSystemTabButtonImage(UIView *control);
+UIImage * _Nullable NGSystemTabBarIconForTab(UITabBar *bar, UIView *control, NSInteger index, NSInteger count);
 BOOL NGSystemTabControlSelected(UIView *control);
 BOOL NGSystemTabControlEnabled(UIView *control);
 NSInteger NGSystemTabSelectedIndex(UITabBar *bar, NSArray<UIView *> *controls);
@@ -13,4 +16,6 @@ void NGSystemTabCaptureEnd(void);
 BOOL NGSystemTabIsCapturing(void);
 void NGSystemTabNote(NSString *reason, UITabBar * _Nullable bar);
 NSString * _Nullable NGTabResourceBundlePath(void);
+void NGSystemTabWatchBarLayer(UITabBar *bar, CALayer *mask);
+void NGSystemTabUnwatchBarLayer(UITabBar *bar);
 NS_ASSUME_NONNULL_END
