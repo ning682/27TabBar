@@ -144,9 +144,54 @@ SystemTabsBridge.update(bar)
 precondition(!glass.isHidden && glass.overrideUserInterfaceStyle == .unspecified)
 SystemTabsBridge.wakeTransition(bar, duration: 0.5)
 precondition(!glass.isHidden)
+// Exercise QQ root-VC direct hosting: immune to bogus upward Y and stays visible during push/pop/secondary.
+let qqRootTab0 = UIView()
+qqRootTab0.window = win
+qqRootTab0.bounds = CGRect(x: 0, y: 0, width: 430, height: 932)
+let qqRootTab1 = UIView()
+qqRootTab1.window = win
+qqRootTab1.bounds = CGRect(x: 0, y: 0, width: 430, height: 932)
+qqPreferredHost = qqRootTab0
+qqTransitionState = 0
+SystemTabsBridge.update(bar)
+precondition(originalGlass.superview === qqRootTab0 && !originalGlass.isHidden && originalGlass.frame.minY == 840)
+// Simulate QQ pushing Chat: bar rockets upward offscreen and hides, yet capsule stays pinned on qqRootTab0.
+qqTransitionState = 1
+bar.frame = CGRect(x: 0, y: -120, width: 430, height: 83)
+bar.layer.frame = bar.frame
+bar.isHidden = true
+SystemTabsBridge.update(bar)
+precondition(!originalGlass.isHidden && !originalGlass.isUserInteractionEnabled && originalGlass.frame.minY == 840)
+// Settled inside Chat: suspend preserves visibility on qqRootTab0 so swipe-back reveals it on frame 1.
+qqTransitionState = 2
+SystemTabsBridge.suspend(bar)
+precondition(!originalGlass.isHidden && !originalGlass.isUserInteractionEnabled)
+// Pop back to Home: bar returns and interaction resumes immediately.
+qqTransitionState = 0
+bar.isHidden = false
+bar.frame = CGRect(x: 0, y: 849, width: 430, height: 83)
+bar.layer.frame = bar.frame
+SystemTabsBridge.update(bar)
+precondition(!originalGlass.isHidden && originalGlass.isUserInteractionEnabled && originalGlass.frame.minY == 840)
+// Switch tab in QQ: capsule moves directly onto qqRootTab1.
+qqPreferredHost = qqRootTab1
+SystemTabsBridge.update(bar)
+precondition(originalGlass.superview === qqRootTab1 && !originalGlass.isHidden)
+// Fallback mode (qqPreferredHost == nil): bogus upward Y is clamped to ngHostFrame.minY.
+qqPreferredHost = nil
+SystemTabsBridge.update(bar)
+precondition(originalGlass.superview === parent)
+bar.frame = CGRect(x: 0, y: 120, width: 430, height: 83)
+bar.layer.frame = bar.frame
+SystemTabsBridge.wakeTransition(bar, duration: 0.3)
+precondition(originalGlass.frame.minY >= 800)
+bar.frame = CGRect(x: 0, y: 849, width: 430, height: 83)
+bar.layer.frame = bar.frame
 SystemTabsBridge.detach(bar);precondition(bar.layer.mask==nil && !qqSecondaryMaskActive)
 qqHostMode = false
 qqSecondaryHost = nil
+qqPreferredHost = nil
+qqTransitionState = 0
 // Drive the actual gesture gate with overlapping recognizer lifetimes.
 let press = NSObject(), pan = NSObject()
 let pressID = ObjectIdentifier(press), panID = ObjectIdentifier(pan)

@@ -11,6 +11,8 @@ UIImage * _Nullable NGSystemTabBarIconForState(UITabBar *bar, UIView *control, N
 NSString * _Nullable NGSystemTabBadgeValue(UITabBar *bar, UIView *control, NSInteger index);
 BOOL NGSystemTabIsQQHost(void);
 UIView * _Nullable NGSystemTabSecondaryHostView(UITabBar *bar);
+UIView * _Nullable NGSystemTabPreferredHostView(UITabBar *bar);
+NSInteger NGSystemTabTransitionState(UITabBar *bar);
 BOOL NGSystemTabSecondaryHidden(UITabBar *bar);
 UIUserInterfaceStyle NGSystemTabEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle);
 void NGSystemTabSyncSecondaryMask(UITabBar *bar, BOOL presented);

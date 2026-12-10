@@ -20,19 +20,23 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.4'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.5'
     for file in [*ROOT.glob('tools/*.py'), *ROOT.glob('tests/*.py')]:
         ast.parse(file.read_text(), filename=str(file))
     host_src = (ROOT/'Sources/Host.m').read_text()
     for qq_token in ('NGSystemTabIsQQHost', 'QQSkinTabBar', 'QQToolBarRootView', 'QQButton',
                      'NGSystemTabBarIconForState', 'NGSystemTabBadgeValue',
                      'NGSystemTabSecondaryHostView', 'NGSystemTabSecondaryHidden',
+                     'NGSystemTabPreferredHostView', 'NGSystemTabTransitionState',
                      'NGSystemTabEffectiveStyle', 'NGSystemTabSyncSecondaryMask',
-                     'NGInstallQQHooks', 'ngMakeLiveSnapshotView',
-                     'wakeTransition:', 'NGQQNavWillShow', 'NGQQNavDidShow', 'NGFrame'):
+                     'NGInstallQQHooks', 'ngMakeLiveSnapshotView', 'NGWakeBarForHost',
+                     'wakeTransition:', 'NGQQNavWillShow', 'NGQQNavDidShow', 'NGFrame',
+                     'NGQQTBCSetSelectedIndex', 'NGQQTBCSetSelectedVC'):
         assert qq_token in host_src, qq_token
     bridge = (ROOT/'Sources/Bridge.swift').read_text()
     assert '@objc(wakeTransition:duration:)' in bridge
+    assert 'NGSystemTabPreferredHostView' in bridge
+    assert 'NGSystemTabTransitionState' in bridge
     assert 'win.safeAreaInsets.bottom + 5 - 63' in bridge
     assert 'width: box.width - 28, height: 63' in bridge
     shader = ROOT/'Vendor/Theseus/Sources/Theseus/Shaders/TheseusShaders.metal'
@@ -99,6 +103,7 @@ def check():
                       'selectionView.ngSetSolidSelectionTone(dark: dark, animated: animate)'):
             assert token in hosted, token
         assert 'UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialLight))' in tab
+        assert 'ngCachedLiveFgImage' in tab
         assert 'ngHostedPlatter.frame = bodyFrame' in tab
         assert 'ngHostedPlatter.effect = nil' not in tab
         assert 'ngHostedBacking' not in tab

@@ -21,8 +21,16 @@ def drag_tab(s, rep):
 ''')
     s = rep(s, '        flyWait = immediate ? 0 : Self.flyDelay\n',
             '        flyWait = immediate ? 0 : Self.flyDelay\n        ngDragCenter.reset()\n')
-    s = rep(s, '                    if self.ngUseHostPosition { self.ngFollowFrame = frame }\n                    else { morph.retarget(to: containerFrame) }', '''                    if self.ngUseHostPosition {
+    s = rep(s, '''                    if self.ngUseHostPosition { self.ngFollowFrame = frame }
+                    else { morph.retarget(to: containerFrame) }
+                } else {
+                    self.placeLens(at: containerFrame)
+                    if self.isPillFading, !self.selectionView.isHidden {
+                        self.selectionView.layer.transform = LensMorph.transform(mapping: self.pillRestFrame, onto: frame)
+                    }''', '''                    if self.ngUseHostPosition {
                         self.ngFollowFrame = frame
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
                         if let lens = self.theseusView {
                             // Update this display state now; the grow tick
                             // reads the same center rather than a spring lagging behind it.
@@ -32,7 +40,19 @@ def drag_tab(s, rep):
                             transform.m42 += containerFrame.midY - current.midY
                             lens.layer.transform = transform
                         }
-                    } else { morph.retarget(to: containerFrame) }''')
+                        if self.isPillFading, !self.selectionView.isHidden {
+                            self.selectionView.layer.transform = LensMorph.transform(mapping: self.pillRestFrame, onto: frame)
+                        }
+                        CATransaction.commit()
+                    } else { morph.retarget(to: containerFrame) }
+                } else {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    self.placeLens(at: containerFrame)
+                    if self.isPillFading, !self.selectionView.isHidden {
+                        self.selectionView.layer.transform = LensMorph.transform(mapping: self.pillRestFrame, onto: frame)
+                    }
+                    CATransaction.commit()''')
     s = rep(s, '        onFrameChanged?(currentFrame)\n    }\n\n    /// A lingering follow tick',
             '        onFrameChanged?(ngDragCenter.isTracking ? targetFrame : currentFrame)\n    }\n\n    /// A lingering follow tick')
     s = rep(s, '    private var captureTitleSource: (title: String, tint: UIColor, scale: CGFloat, size: CGSize)?',
@@ -79,7 +99,7 @@ def drag_renderer(s, rep):
     // CAMetalLayer acquisition can wait for the compositor. Keep the one
     // outstanding acquisition off the UI thread; all live view sampling and
     // encoding of its latest coordinates still happen on the main thread.
-    private let ngDrawableQueue = DispatchQueue(label: "com.ning.theseus.drawable", qos: .userInitiated)
+    private let ngDrawableQueue = DispatchQueue(label: "com.ning.theseus.drawable", qos: .userInteractive)
     private var ngDrawableEpoch: UInt64 = 0
     private var ngDrawablePending = false
     private var ngReadyDrawable: CAMetalDrawable?
@@ -105,10 +125,19 @@ def drag_renderer(s, rep):
         let ready = ngReadyDrawable
         ngReadyDrawable = nil
         ngPrefetchDrawable(layer)
-        guard let ready,
-              abs(CGFloat(ready.texture.width) - layer.drawableSize.width) < 0.5,
-              abs(CGFloat(ready.texture.height) - layer.drawableSize.height) < 0.5 else { return nil }
-        return ready
+        if let ready,
+           abs(CGFloat(ready.texture.width) - layer.drawableSize.width) < 0.5,
+           abs(CGFloat(ready.texture.height) - layer.drawableSize.height) < 0.5 {
+            return ready
+        }
+        // During active interactive drag at 120 Hz, avoid dropping a frame when
+        // prefetch hasn't returned yet and the GPU pipeline has headroom.
+        if continuousUpdate,
+           (frameCounter - lastCompletedFrame) < 2,
+           layer.drawableSize.width > 0, layer.drawableSize.height > 0 {
+            return layer.nextDrawable()
+        }
+        return nil
     }''')
     s = rep(s, '''        if !ngNonblockingRendering {
             waitForGPUCompletion()

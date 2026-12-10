@@ -61,6 +61,14 @@ class UIView: NSObject {
     var overrideUserInterfaceStyle = Style.unspecified
     var semanticContentAttribute = Semantic.unspecified
     var tintColor: UIColor! = .blue
+    func addSubview(_ view: UIView) {
+        view.removeFromSuperview()
+        subviews.append(view); view.superview = self; view.window = window
+    }
+    func bringSubviewToFront(_ view: UIView) {
+        guard let i = subviews.firstIndex(where: { $0 === view }) else { return }
+        subviews.remove(at: i); subviews.append(view)
+    }
     func insertSubview(_ view: UIView, aboveSubview sibling: UIView) {
         view.removeFromSuperview()
         let i = subviews.firstIndex(where: { $0 === sibling }) ?? subviews.count-1
@@ -148,6 +156,8 @@ func NGSystemTabBarIconForTab(_ bar: UITabBar, _ control: UIView, _ index: Int, 
 }
 var qqHostMode = false
 var qqSecondaryHost: UIView?
+var qqPreferredHost: UIView?
+var qqTransitionState: Int = 0
 var qqSecondaryHidden = false
 var qqEffectiveStyleOverride: Style?
 var qqSecondaryMaskActive = false
@@ -160,6 +170,8 @@ func NGSystemTabBadgeValue(_ bar: UITabBar, _ control: UIView, _ index: Int) -> 
     return items[index].badgeValue
 }
 func NGSystemTabSecondaryHostView(_ bar: UITabBar) -> UIView? { qqSecondaryHost }
+func NGSystemTabPreferredHostView(_ bar: UITabBar) -> UIView? { qqPreferredHost }
+func NGSystemTabTransitionState(_ bar: UITabBar) -> Int { qqTransitionState }
 func NGSystemTabSecondaryHidden(_ bar: UITabBar) -> Bool { qqSecondaryHidden }
 func NGSystemTabEffectiveStyle(_ bar: UITabBar, _ baseStyle: Style) -> Style { qqEffectiveStyleOverride ?? baseStyle }
 func NGSystemTabSyncSecondaryMask(_ bar: UITabBar, _ presented: Bool) { qqSecondaryMaskActive = presented && qqSecondaryHost != nil }
