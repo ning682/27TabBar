@@ -146,6 +146,23 @@ func NGSystemTabButtonImage(_ control: UIView) -> UIImage? { (control as? UICont
 func NGSystemTabBarIconForTab(_ bar: UITabBar, _ control: UIView, _ index: Int, _ count: Int) -> UIImage? {
     NGSystemTabButtonImage(control)
 }
+var qqHostMode = false
+var qqSecondaryHost: UIView?
+var qqSecondaryHidden = false
+var qqEffectiveStyleOverride: Style?
+var qqSecondaryMaskActive = false
+func NGSystemTabIsQQHost() -> Bool { qqHostMode }
+func NGSystemTabBarIconForState(_ bar: UITabBar, _ control: UIView, _ index: Int, _ count: Int, _ selected: Bool) -> UIImage? {
+    NGSystemTabBarIconForTab(bar, control, index, count)
+}
+func NGSystemTabBadgeValue(_ bar: UITabBar, _ control: UIView, _ index: Int) -> String? {
+    guard let items = bar.items, index >= 0, index < items.count else { return nil }
+    return items[index].badgeValue
+}
+func NGSystemTabSecondaryHostView(_ bar: UITabBar) -> UIView? { qqSecondaryHost }
+func NGSystemTabSecondaryHidden(_ bar: UITabBar) -> Bool { qqSecondaryHidden }
+func NGSystemTabEffectiveStyle(_ bar: UITabBar, _ baseStyle: Style) -> Style { qqEffectiveStyleOverride ?? baseStyle }
+func NGSystemTabSyncSecondaryMask(_ bar: UITabBar, _ presented: Bool) { qqSecondaryMaskActive = presented && qqSecondaryHost != nil }
 func NGSystemTabControlSelected(_ control: UIView) -> Bool { (control as? UIControl)?.isSelected ?? false }
 func NGSystemTabControlEnabled(_ control: UIView) -> Bool { (control as? UIControl)?.isEnabled ?? true }
 func NGSystemTabSelectedIndex(_ bar: UITabBar, _ controls: [UIView]) -> Int {

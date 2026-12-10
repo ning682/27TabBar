@@ -42,15 +42,22 @@ private struct TabData: Equatable {
             ?? NGTabPresentation.shortLabel((control as? UIControl)?.accessibilityLabel)
         let itemImage = NGSystemTabImageIsVisible(item.image) ? item.image : nil
         let itemSelectedImage = NGSystemTabImageIsVisible(item.selectedImage) ? item.selectedImage : nil
-        let needsRendered = (selected && itemSelectedImage == nil) || (!selected && itemImage == nil)
-        let rendered = needsRendered ? NGSystemTabBarIconForTab(bar, control, index, count) : nil
-        let rawIcon = itemImage ?? (selected ? nil : rendered) ?? prev?.icon
-            ?? (rendered ?? itemSelectedImage)?.withRenderingMode(.alwaysTemplate)
-        let rawSelectedIcon = itemSelectedImage ?? (selected ? rendered : nil) ?? prev?.selectedIcon
-        icon = ngIsWeChatHost ? rawIcon?.withRenderingMode(.alwaysTemplate) : rawIcon
-        selectedIcon = ngIsWeChatHost ? rawSelectedIcon?.withRenderingMode(.alwaysTemplate) : rawSelectedIcon
+        if NGSystemTabIsQQHost() {
+            let qqNormal = itemImage ?? NGSystemTabBarIconForState(bar, control, index, count, false) ?? prev?.icon
+            let qqSelected = itemSelectedImage ?? NGSystemTabBarIconForState(bar, control, index, count, true) ?? prev?.selectedIcon ?? qqNormal
+            icon = qqNormal
+            selectedIcon = qqSelected
+        } else {
+            let needsRendered = (selected && itemSelectedImage == nil) || (!selected && itemImage == nil)
+            let rendered = needsRendered ? NGSystemTabBarIconForTab(bar, control, index, count) : nil
+            let rawIcon = itemImage ?? (selected ? nil : rendered) ?? prev?.icon
+                ?? (rendered ?? itemSelectedImage)?.withRenderingMode(.alwaysTemplate)
+            let rawSelectedIcon = itemSelectedImage ?? (selected ? rendered : nil) ?? prev?.selectedIcon
+            icon = ngIsWeChatHost ? rawIcon?.withRenderingMode(.alwaysTemplate) : rawIcon
+            selectedIcon = ngIsWeChatHost ? rawSelectedIcon?.withRenderingMode(.alwaysTemplate) : rawSelectedIcon
+        }
         accessibility = item.accessibilityLabel ?? (control as? UIControl)?.accessibilityLabel
-        badge = item.badgeValue
+        badge = NGSystemTabBadgeValue(bar, control, index)
         badgeColor = item.badgeColor
         enabled = item.isEnabled && NGSystemTabControlEnabled(control)
     }
@@ -186,16 +193,22 @@ private struct TabData: Equatable {
     @discardableResult
     private func ensureMountedAbove(_ bar: UITabBar) -> Bool {
         guard let parent = bar.superview else { return false }
+        let secondary = NGSystemTabSecondaryHostView(bar)
+        let secondaryInParent = secondary?.superview === parent ? secondary : nil
         if glass.superview !== parent {
             glass.removeFromSuperview()
-            parent.insertSubview(glass, aboveSubview: bar)
+            parent.insertSubview(glass, aboveSubview: secondaryInParent ?? bar)
             return true
         }
         let siblings = parent.subviews
-        if let originalIndex = siblings.firstIndex(where: { $0 === bar }),
+        let barIndex = siblings.firstIndex(where: { $0 === bar }) ?? -1
+        let secIndex = secondaryInParent.flatMap { s in siblings.firstIndex(where: { $0 === s }) } ?? -1
+        let topNativeIndex = max(barIndex, secIndex)
+        if topNativeIndex >= 0,
            let replacementIndex = siblings.firstIndex(where: { $0 === glass }),
-           replacementIndex <= originalIndex {
-            parent.insertSubview(glass, aboveSubview: bar)
+           replacementIndex <= topNativeIndex {
+            let anchor = (secIndex > barIndex ? secondaryInParent : nil) ?? bar
+            parent.insertSubview(glass, aboveSubview: anchor)
             return true
         }
         return false
@@ -279,7 +292,7 @@ private struct TabData: Equatable {
         }
         let info = presentationFrame(for: bar)
         let offscreen = isOffscreen(info.target, parent: parent, in: win)
-        let hidden = bar.isHidden || bar.isCustomizing || info.opacity <= 0.005 || offscreen
+        let hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
         if glass.isHidden != hidden { glass.isHidden = hidden; changed = true }
         if !hidden {
             if glass.alpha != info.opacity { glass.alpha = info.opacity; changed = true }
@@ -303,6 +316,7 @@ private struct TabData: Equatable {
         if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask; changed = true }
         if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds; changed = true }
         NGSystemTabWatchBarLayer(bar, nativeMask)
+        NGSystemTabSyncSecondaryMask(bar, true)
 
         if changed || !info.matchesModel || hasActiveAnimation(on: bar, upTo: win) {
             idlePresentationFrames = 0
@@ -393,13 +407,17 @@ private struct TabData: Equatable {
     func needsPeriodicUpdate(for bar: UITabBar) -> Bool {
         guard let win = bar.window, let parent = bar.superview, glass.superview === parent else { return true }
         let siblings = parent.subviews
-        if let originalIndex = siblings.firstIndex(where: { $0 === bar }),
+        let barIndex = siblings.firstIndex(where: { $0 === bar }) ?? -1
+        let secView = NGSystemTabSecondaryHostView(bar)
+        let secIndex = (secView?.superview === parent ? secView : nil).flatMap { s in siblings.firstIndex(where: { $0 === s }) } ?? -1
+        let topNativeIndex = max(barIndex, secIndex)
+        if topNativeIndex >= 0,
            let replacementIndex = siblings.firstIndex(where: { $0 === glass }),
-           replacementIndex <= originalIndex { return true }
+           replacementIndex <= topNativeIndex { return true }
         if bar.layer.mask !== nativeMask || nativeMask.frame != bar.bounds { return true }
         let info = presentationFrame(for: bar)
         let offscreen = isOffscreen(info.target, parent: parent, in: win)
-        let expectedHidden = bar.isHidden || bar.isCustomizing || info.opacity <= 0.005 || offscreen
+        let expectedHidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
         let expectedInteractive = !expectedHidden && bar.isUserInteractionEnabled
         if glass.isHidden != expectedHidden || glass.isUserInteractionEnabled != expectedInteractive { return true }
         if !expectedHidden {
@@ -421,11 +439,12 @@ private struct TabData: Equatable {
         }
         if bar.tintColor !== lastPeriodicTint || bar.unselectedItemTintColor !== lastPeriodicUnselectedTint { return true }
         if (bar.traitCollection.userInterfaceStyle == .dark) != lastPeriodicDark { return true }
-        if glass.overrideUserInterfaceStyle != bar.overrideUserInterfaceStyle { return true }
+        if glass.overrideUserInterfaceStyle != NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle) { return true }
         if glass.effectiveUserInterfaceLayoutDirection != bar.effectiveUserInterfaceLayoutDirection { return true }
         if bar.selectedItem.map(ObjectIdentifier.init) != lastPeriodicSelected { return true }
         let items = bar.items ?? []
         if items.count != lastPeriodicItemSnapshot.count { return true }
+        let qqControls = NGSystemTabIsQQHost() ? NGSystemTabControls(bar, items.count) : nil
         for (i, item) in items.enumerated() {
             let snap = lastPeriodicItemSnapshot[i]
             if snap.id != ObjectIdentifier(item) || snap.title != item.title ||
@@ -433,6 +452,9 @@ private struct TabData: Equatable {
                snap.accessibility != item.accessibilityLabel || snap.enabled != item.isEnabled ||
                snap.image != item.image.map(ObjectIdentifier.init) ||
                snap.selectedImage != item.selectedImage.map(ObjectIdentifier.init) { return true }
+            if let qqControls, i < qqControls.count, i < data.count {
+                if NGSystemTabBadgeValue(bar, qqControls[i], i) != data[i].badge { return true }
+            }
         }
         if hasActiveAnimation(on: bar, upTo: win) { startPresentationTracking() }
         return false
@@ -485,6 +507,7 @@ private struct TabData: Equatable {
         glass.alpha = 1
         CATransaction.commit()
         NGSystemTabWatchBarLayer(bar, nativeMask)
+        NGSystemTabSyncSecondaryMask(bar, true)
         glass.isUserInteractionEnabled = true
         glass.accessibilityElementsHidden = false
     }
@@ -493,7 +516,8 @@ private struct TabData: Equatable {
         guard canUpdate() else { return }
         // A transient mismatch of inherited traits is not a native override.
         let style = bar.overrideUserInterfaceStyle
-        if glass.overrideUserInterfaceStyle != style { glass.overrideUserInterfaceStyle = style }
+        let resolved = NGSystemTabEffectiveStyle(bar, style)
+        if glass.overrideUserInterfaceStyle != resolved { glass.overrideUserInterfaceStyle = resolved }
     }
 
     func preserveReplacement(_ bar: UITabBar) {
@@ -510,7 +534,7 @@ private struct TabData: Equatable {
         } else {
             offscreen = false
         }
-        let hidden = bar.isHidden || bar.isCustomizing || info.opacity <= 0.005 || offscreen
+        let hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
         let needMaskFrame = nativeMask.frame != bar.bounds
         let needMaskReassert = bar.layer.mask !== nativeMask
         let needHidden = glass.isHidden != hidden
@@ -531,6 +555,7 @@ private struct TabData: Equatable {
             CATransaction.commit()
         }
         NGSystemTabWatchBarLayer(bar, nativeMask)
+        NGSystemTabSyncSecondaryMask(bar, true)
         if hidden && glass.ngHostIsInteracting {
             glass.ngCancelInteractionIfNeeded()
         }
@@ -635,6 +660,7 @@ private struct TabData: Equatable {
         stopOwnedRendering()
         if let bar = native {
             NGSystemTabUnwatchBarLayer(bar)
+            NGSystemTabSyncSecondaryMask(bar, false)
             if bar.layer.mask === nativeMask {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)

@@ -7,6 +7,13 @@ NSString * _Nullable NGSystemTabButtonTitle(UIView *control, NSString * _Nullabl
 BOOL NGSystemTabImageIsVisible(UIImage * _Nullable image);
 UIImage * _Nullable NGSystemTabButtonImage(UIView *control);
 UIImage * _Nullable NGSystemTabBarIconForTab(UITabBar *bar, UIView *control, NSInteger index, NSInteger count);
+UIImage * _Nullable NGSystemTabBarIconForState(UITabBar *bar, UIView *control, NSInteger index, NSInteger count, BOOL selected);
+NSString * _Nullable NGSystemTabBadgeValue(UITabBar *bar, UIView *control, NSInteger index);
+BOOL NGSystemTabIsQQHost(void);
+UIView * _Nullable NGSystemTabSecondaryHostView(UITabBar *bar);
+BOOL NGSystemTabSecondaryHidden(UITabBar *bar);
+UIUserInterfaceStyle NGSystemTabEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle);
+void NGSystemTabSyncSecondaryMask(UITabBar *bar, BOOL presented);
 BOOL NGSystemTabControlSelected(UIView *control);
 BOOL NGSystemTabControlEnabled(UIView *control);
 NSInteger NGSystemTabSelectedIndex(UITabBar *bar, NSArray<UIView *> *controls);

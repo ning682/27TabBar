@@ -119,7 +119,32 @@ bar.overrideUserInterfaceStyle = .unspecified
 SystemTabsBridge.update(bar)
 precondition(glass.overrideUserInterfaceStyle == .unspecified)
 bar.controls = styleControls
-SystemTabsBridge.detach(bar);precondition(bar.layer.mask==nil)
+// Exercise QQ secondary host view z-order, hidden propagation, dark style override, and detach cleanup.
+let qqSkin = UIView()
+qqSkin.window = win
+qqSkin.superview = parent
+parent.subviews.append(qqSkin)
+qqHostMode = true
+qqSecondaryHost = qqSkin
+qqSecondaryHidden = false
+qqEffectiveStyleOverride = .dark
+SystemTabsBridge.update(bar)
+precondition(qqSecondaryMaskActive)
+precondition(glass.overrideUserInterfaceStyle == .dark)
+if let skinIdx = parent.subviews.firstIndex(where: { $0 === qqSkin }),
+   let glassIdx = parent.subviews.firstIndex(where: { $0 === originalGlass }) {
+    precondition(glassIdx > skinIdx)
+}
+qqSecondaryHidden = true
+SystemTabsBridge.update(bar)
+precondition(glass.isHidden)
+qqSecondaryHidden = false
+qqEffectiveStyleOverride = nil
+SystemTabsBridge.update(bar)
+precondition(!glass.isHidden && glass.overrideUserInterfaceStyle == .unspecified)
+SystemTabsBridge.detach(bar);precondition(bar.layer.mask==nil && !qqSecondaryMaskActive)
+qqHostMode = false
+qqSecondaryHost = nil
 // Drive the actual gesture gate with overlapping recognizer lifetimes.
 let press = NSObject(), pan = NSObject()
 let pressID = ObjectIdentifier(press), panID = ObjectIdentifier(pan)

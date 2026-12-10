@@ -78,6 +78,35 @@ static void NGInstallArg(Class cls, SEL sel, IMP replacement, IMP *original, con
 static void NGInstallSnapshotHooks(Class cls);
 static void NGInstallLayerHooks(void);
 static void NGInstallPortalHooks(void);
+static Class NGQQSkinTabBarClass(void);
+static Class NGQQButtonClass(void);
+static Class NGQQToolBarRootViewClass(void);
+static Class NGQQTabBarControllerClass(void);
+static UIView *NGFindQQSkinTabBar(UITabBar *bar);
+static UITabBar *NGFindQQBarForSkin(UIView *skin);
+static UITabBar *NGFindQQBarForView(UIView *view);
+static UIView *NGFindQQToolBarRootView(UIView *control);
+static UIView *NGFindQQButtonInRootView(UIView *root);
+static NSArray<UIView *> *NGQQTabControls(UITabBar *bar, NSInteger expectedCount);
+static UIImage *NGQQExtractButtonIcon(UIView *control, BOOL selected, CGFloat scale);
+static BOOL NGQQActivateControl(UITabBar *bar, UIView *control, NSInteger index);
+static void NGQQScheduleBarUpdate(UITabBar *bar, BOOL wake);
+static UIView *NGQQSkinHit(UIView *skin, SEL cmd, CGPoint pt, UIEvent *event);
+static void NGQQSkinLayout(UIView *skin, SEL cmd);
+static void NGQQSkinSetHidden(UIView *skin, SEL cmd, BOOL hidden);
+static void NGQQSkinSetAlpha(UIView *skin, SEL cmd, CGFloat alpha);
+static void NGQQSkinRefreshIcon(UIView *skin, SEL cmd, BOOL flag, BOOL fontChange);
+static void NGQQSkinChangeStyle(UIView *skin, SEL cmd, BOOL isDark, id item);
+static void NGQQSkinNotifyRefresh(UIView *skin, SEL cmd);
+static void NGQQSkinNotifyHidden(UIView *skin, SEL cmd, id note);
+static void NGQQRootDisplayUnread(UIView *root, SEL cmd, NSUInteger count);
+static void NGQQRootDisplayUnreadTrace(UIView *root, SEL cmd, NSUInteger count, id trace);
+static void NGQQRootRefreshUnread(UIView *root, SEL cmd);
+static void NGQQRootClearUnread(UIView *root, SEL cmd);
+static void NGQQRootDisplayNormalTag(UIView *root, SEL cmd);
+static void NGQQTBCChangeTabs(UIViewController *tbc, SEL cmd, id tabs);
+static void NGQQTBCSetHiddenIOS18(UIViewController *tbc, SEL cmd, BOOL hidden, double duration);
+static void NGInstallQQHooks(void);
 static void NGInstallAll(void);
 
 typedef UIView *(*NGHitIMP)(UITabBar *, SEL, CGPoint, UIEvent *);
@@ -141,6 +170,250 @@ static Class NGTabBarButtonClass(void) {
     static Class cached;
     if (!cached) cached = NSClassFromString(@"UITabBarButton");
     return cached;
+}
+
+static Class NGQQSkinTabBarClass(void) {
+    static Class cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cached = NSClassFromString(@"QQSkinTabBar"); });
+    return cached;
+}
+
+static Class NGQQButtonClass(void) {
+    static Class cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cached = NSClassFromString(@"QQButton"); });
+    return cached;
+}
+
+static Class NGQQToolBarRootViewClass(void) {
+    static Class cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cached = NSClassFromString(@"QQToolBarRootView"); });
+    return cached;
+}
+
+static Class NGQQTabBarControllerClass(void) {
+    static Class cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cached = NSClassFromString(@"QQTabBarController"); });
+    return cached;
+}
+
+BOOL NGSystemTabIsQQHost(void) {
+    static BOOL isQQ;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        isQQ = (NGQQSkinTabBarClass() != nil && NGQQButtonClass() != nil);
+    });
+    return isQQ;
+}
+
+static char NGQQSkinBarAssocKey;
+static char NGQQSkinDarkStyleAssocKey;
+static _Atomic(void *) NGQQSkinLayerPtrAtomic = ATOMIC_VAR_INIT(NULL);
+static __weak CALayer *NGQQSkinWatchedLayer;
+static CALayer *NGQQSkinMaskLayer;
+
+static UIView *NGFindQQSkinTabBar(UITabBar *bar) {
+    if (!NGSystemTabIsQQHost() || !bar) return nil;
+    Class skinCls = NGQQSkinTabBarClass();
+    if (!skinCls) return nil;
+    // 1. Inside UITabBar subviews (up to 2 levels deep).
+    for (UIView *sub in bar.subviews) {
+        if ([sub isKindOfClass:skinCls]) {
+            objc_setAssociatedObject(sub, &NGQQSkinBarAssocKey, bar, OBJC_ASSOCIATION_ASSIGN);
+            return sub;
+        }
+        for (UIView *child in sub.subviews) {
+            if ([child isKindOfClass:skinCls]) {
+                objc_setAssociatedObject(child, &NGQQSkinBarAssocKey, bar, OBJC_ASSOCIATION_ASSIGN);
+                return child;
+            }
+        }
+    }
+    // 2. Sibling under bar.superview.
+    UIView *parent = bar.superview;
+    if (parent) {
+        for (UIView *sib in parent.subviews) {
+            if ([sib isKindOfClass:skinCls]) {
+                objc_setAssociatedObject(sib, &NGQQSkinBarAssocKey, bar, OBJC_ASSOCIATION_ASSIGN);
+                return sib;
+            }
+        }
+    }
+    // 3. Fallback via QQTabBarController +appQQTabBarController / responder chain.
+    Class tbcCls = NGQQTabBarControllerClass();
+    if (tbcCls) {
+        SEL tabBarViewSel = NSSelectorFromString(@"tabBarView");
+        UIResponder *r = bar.nextResponder;
+        for (int hop = 0; r && hop < 8; ++hop) {
+            if ([r isKindOfClass:tbcCls] && tabBarViewSel && [r respondsToSelector:tabBarViewSel]) {
+                id v = ((id (*)(id, SEL))objc_msgSend)(r, tabBarViewSel);
+                if ([v isKindOfClass:skinCls]) {
+                    objc_setAssociatedObject(v, &NGQQSkinBarAssocKey, bar, OBJC_ASSOCIATION_ASSIGN);
+                    return (UIView *)v;
+                }
+            }
+            r = r.nextResponder;
+        }
+        SEL appSel = NSSelectorFromString(@"appQQTabBarController");
+        if (appSel && [tbcCls respondsToSelector:appSel]) {
+            id tbc = ((id (*)(id, SEL))objc_msgSend)(tbcCls, appSel);
+            if ([tbc isKindOfClass:UITabBarController.class]) {
+                UITabBarController *tc = (UITabBarController *)tbc;
+                if (tc.tabBar == bar && tabBarViewSel && [tbc respondsToSelector:tabBarViewSel]) {
+                    id v = ((id (*)(id, SEL))objc_msgSend)(tbc, tabBarViewSel);
+                    if ([v isKindOfClass:skinCls]) {
+                        objc_setAssociatedObject(v, &NGQQSkinBarAssocKey, bar, OBJC_ASSOCIATION_ASSIGN);
+                        return (UIView *)v;
+                    }
+                }
+            }
+        }
+    }
+    return nil;
+}
+
+static UITabBar *NGFindQQBarForSkin(UIView *skin) {
+    if (!skin) return nil;
+    // Check ancestors first (if QQSkinTabBar lives inside UITabBar).
+    UIView *cur = skin.superview;
+    for (int hop = 0; cur && hop < 4; ++hop) {
+        if ([cur isKindOfClass:UITabBar.class]) return (UITabBar *)cur;
+        cur = cur.superview;
+    }
+    // Check siblings under superview.
+    UIView *parent = skin.superview;
+    if (parent) {
+        for (UIView *sib in parent.subviews) {
+            if ([sib isKindOfClass:UITabBar.class]) return (UITabBar *)sib;
+        }
+    }
+    // Check QQTabBarController +appQQTabBarController.
+    Class tbcCls = NGQQTabBarControllerClass();
+    if (tbcCls) {
+        SEL appSel = NSSelectorFromString(@"appQQTabBarController");
+        SEL tvSel = NSSelectorFromString(@"tabBarView");
+        if (appSel && [tbcCls respondsToSelector:appSel]) {
+            id tbc = ((id (*)(id, SEL))objc_msgSend)(tbcCls, appSel);
+            if ([tbc isKindOfClass:UITabBarController.class] && tvSel && [tbc respondsToSelector:tvSel]) {
+                id v = ((id (*)(id, SEL))objc_msgSend)(tbc, tvSel);
+                if (v == skin) return ((UITabBarController *)tbc).tabBar;
+            }
+        }
+    }
+    id assoc = objc_getAssociatedObject(skin, &NGQQSkinBarAssocKey);
+    if ([assoc isKindOfClass:UITabBar.class]) return (UITabBar *)assoc;
+    return nil;
+}
+
+static UITabBar *NGFindQQBarForView(UIView *view) {
+    if (!view) return nil;
+    Class skinCls = NGQQSkinTabBarClass();
+    UIView *cur = view;
+    for (int hop = 0; cur && hop < 6; ++hop) {
+        if ([cur isKindOfClass:UITabBar.class]) return (UITabBar *)cur;
+        if (skinCls && [cur isKindOfClass:skinCls]) return NGFindQQBarForSkin(cur);
+        cur = cur.superview;
+    }
+    return nil;
+}
+
+static UIView *NGFindQQToolBarRootView(UIView *control) {
+    if (!NGSystemTabIsQQHost() || !control) return nil;
+    Class rootCls = NGQQToolBarRootViewClass();
+    if (!rootCls) return nil;
+    if ([control isKindOfClass:rootCls]) return control;
+    UIView *cur = control.superview;
+    for (int hop = 0; cur && hop < 3; ++hop) {
+        if ([cur isKindOfClass:rootCls]) return cur;
+        cur = cur.superview;
+    }
+    return nil;
+}
+
+static UIView *NGFindQQButtonInRootView(UIView *root) {
+    if (!root) return nil;
+    Class btnCls = NGQQButtonClass();
+    if (!btnCls) return nil;
+    if ([root isKindOfClass:btnCls]) return root;
+    SEL btnSel = NSSelectorFromString(@"button");
+    if (btnSel && [root respondsToSelector:btnSel]) {
+        id b = ((id (*)(id, SEL))objc_msgSend)(root, btnSel);
+        if ([b isKindOfClass:btnCls] && [b isKindOfClass:UIControl.class]) return (UIView *)b;
+    }
+    for (UIView *sub in root.subviews) {
+        if ([sub isKindOfClass:btnCls] && [sub isKindOfClass:UIControl.class]) return sub;
+    }
+    return nil;
+}
+
+static NSArray<UIView *> *NGQQTabControls(UITabBar *bar, NSInteger expectedCount) {
+    if (!NGSystemTabIsQQHost() || expectedCount < 2 || expectedCount > 5 || !bar.window) return nil;
+    UIView *skin = NGFindQQSkinTabBar(bar);
+    if (!skin || !skin.window) return nil;
+    Class rootCls = NGQQToolBarRootViewClass();
+    Class btnCls = NGQQButtonClass();
+    if (!btnCls) return nil;
+    NSUInteger count = (NSUInteger)expectedCount;
+
+    NSMutableArray<UIView *> *roots = [NSMutableArray arrayWithCapacity:count];
+    NSMutableArray<UIView *> *buttons = [NSMutableArray arrayWithCapacity:count];
+    NSMutableArray<UIView *> *queue = [skin.subviews mutableCopy];
+    for (NSUInteger i = 0; i < queue.count && i < 128; ++i) {
+        UIView *view = queue[i];
+        if (view.hidden || view.alpha <= 0.01) continue;
+        if (rootCls && [view isKindOfClass:rootCls]) {
+            UIView *btn = NGFindQQButtonInRootView(view);
+            if (btn && !btn.hidden && !CGRectIsEmpty(btn.bounds)) {
+                [roots addObject:view];
+                [buttons addObject:btn];
+            }
+            continue;
+        }
+        if ([view isKindOfClass:btnCls] && [view isKindOfClass:UIControl.class]) {
+            if (!CGRectIsEmpty(view.bounds)) [buttons addObject:view];
+            continue;
+        }
+        if (queue.count + view.subviews.count <= 128) [queue addObjectsFromArray:view.subviews];
+    }
+
+    if (buttons.count != count) return nil;
+
+    // If every QQToolBarRootView exposes barItem matching bar.items, align in exact item order.
+    NSArray<UITabBarItem *> *items = bar.items;
+    SEL barItemSel = NSSelectorFromString(@"barItem");
+    if (roots.count == count && items.count == count && barItemSel) {
+        NSMutableArray<UIView *> *ordered = [NSMutableArray arrayWithCapacity:count];
+        BOOL exactAll = YES;
+        for (NSUInteger idx = 0; idx < count; ++idx) {
+            UITabBarItem *targetItem = items[idx];
+            UIView *matchedBtn = nil;
+            for (NSUInteger rIdx = 0; rIdx < roots.count; ++rIdx) {
+                UIView *root = roots[rIdx];
+                if (![root respondsToSelector:barItemSel]) continue;
+                id rItem = ((id (*)(id, SEL))objc_msgSend)(root, barItemSel);
+                if (rItem == targetItem) {
+                    matchedBtn = buttons[rIdx];
+                    break;
+                }
+            }
+            if (!matchedBtn) { exactAll = NO; break; }
+            CGRect f = [matchedBtn convertRect:matchedBtn.bounds toView:bar];
+            if (!isfinite(CGRectGetMidX(f)) || f.size.width < 20.0 ||
+                !CGRectContainsPoint(CGRectInset(bar.bounds, -4.0, -8.0), CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)))) {
+                exactAll = NO;
+                break;
+            }
+            [ordered addObject:matchedBtn];
+        }
+        if (exactAll && ordered.count == count) {
+            return ordered;
+        }
+    }
+
+    return NGValidatedControls(bar, buttons, count);
 }
 
 void NGSystemTabNote(NSString *reason, UITabBar *bar) {
@@ -211,10 +484,31 @@ NSArray<UIView *> *NGSystemTabControls(UITabBar *bar, NSInteger expectedCount) {
         }
         if (queue.count > 128 || controls.count > count) return nil;
     }
-    return NGValidatedControls(bar, controls, count);
+    NSArray<UIView *> *validated = NGValidatedControls(bar, controls, count);
+    if (validated) return validated;
+    if (NGSystemTabIsQQHost()) return NGQQTabControls(bar, expectedCount);
+    return nil;
 }
 
 NSString *NGSystemTabButtonTitle(UIView *control, NSString *badgeValue) {
+    if (NGSystemTabIsQQHost() && [control isKindOfClass:NGQQButtonClass()]) {
+        SEL lblSel = NSSelectorFromString(@"titleLabel");
+        if (lblSel && [control respondsToSelector:lblSel]) {
+            id lbl = ((id (*)(id, SEL))objc_msgSend)(control, lblSel);
+            if ([lbl isKindOfClass:UILabel.class]) {
+                NSString *t = [((UILabel *)lbl).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if (t.length > 0 && ![t isEqualToString:badgeValue]) return t;
+            }
+        }
+        SEL titleSel = NSSelectorFromString(@"title");
+        if (titleSel && [control respondsToSelector:titleSel]) {
+            id tObj = ((id (*)(id, SEL))objc_msgSend)(control, titleSel);
+            if ([tObj isKindOfClass:NSString.class]) {
+                NSString *t = [(NSString *)tObj stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if (t.length > 0 && ![t isEqualToString:badgeValue]) return t;
+            }
+        }
+    }
     // Do not use badge text or a full accessibility utterance as a visible title.
     NSMutableArray<UIView *> *queue = [control.subviews mutableCopy];
     NSString *title = nil;
@@ -437,9 +731,213 @@ UIImage *NGSystemTabBarIconForTab(UITabBar *bar, UIView *control, NSInteger inde
     return nil;
 }
 
+static UIImage *NGQQExtractButtonIcon(UIView *control, BOOL selected, CGFloat scale) {
+    if (!control || ![control isKindOfClass:NGQQButtonClass()]) return nil;
+    UIImage *img = nil;
+    SEL ivSel = NSSelectorFromString(@"imageView");
+    if (ivSel && [control respondsToSelector:ivSel]) {
+        id ivObj = ((id (*)(id, SEL))objc_msgSend)(control, ivSel);
+        if ([ivObj isKindOfClass:UIImageView.class]) {
+            UIImageView *iv = (UIImageView *)ivObj;
+            UIImage *primary = selected ? iv.highlightedImage : iv.image;
+            UIImage *fallback = selected ? iv.image : iv.highlightedImage;
+            if (NGSystemTabImageIsVisible(primary)) img = primary;
+            else if (NGSystemTabImageIsVisible(fallback)) img = fallback;
+        }
+    }
+    if (!img) {
+        // Fallback for pure-Lottie / APNG QQ themes where imageView has no image.
+        SEL lottieSel = NSSelectorFromString(selected ? @"highlightLottieView" : @"normalLottieView");
+        if (lottieSel && [control respondsToSelector:lottieSel]) {
+            id lv = ((id (*)(id, SEL))objc_msgSend)(control, lottieSel);
+            if ([lv isKindOfClass:UIView.class]) {
+                UIView *v = (UIView *)lv;
+                if (!CGRectIsEmpty(v.bounds) && !v.hidden && v.alpha > 0.01) {
+                    img = NGTabSnapshotIconView(v, scale);
+                }
+            }
+        }
+        if (!img) {
+            SEL apngSel = NSSelectorFromString(@"apngImageView");
+            if (apngSel && [control respondsToSelector:apngSel]) {
+                id av = ((id (*)(id, SEL))objc_msgSend)(control, apngSel);
+                if ([av isKindOfClass:UIImageView.class]) {
+                    UIImageView *aiv = (UIImageView *)av;
+                    if (NGSystemTabImageIsVisible(aiv.image)) img = aiv.image;
+                    else if (!CGRectIsEmpty(aiv.bounds) && !aiv.hidden && aiv.alpha > 0.01) {
+                        img = NGTabSnapshotIconView(aiv, scale);
+                    }
+                }
+            }
+        }
+    }
+    if (!img) {
+        UIView *root = NGFindQQToolBarRootView(control);
+        SEL rootIconSel = NSSelectorFromString(@"iconImage");
+        if (root && rootIconSel && [root respondsToSelector:rootIconSel]) {
+            id riv = ((id (*)(id, SEL))objc_msgSend)(root, rootIconSel);
+            if ([riv isKindOfClass:UIImageView.class]) {
+                UIImage *cand = ((UIImageView *)riv).image;
+                if (NGSystemTabImageIsVisible(cand)) img = cand;
+            }
+        }
+    }
+    if (!img) {
+        CGFloat slotW = MAX(control.bounds.size.width, 64.0);
+        img = NGTabExtractImageFromSubtree(control, slotW, scale, YES);
+    }
+    if (!img) return nil;
+    if (@available(iOS 13.0, *)) {
+        if (img.symbolImage) return img;
+    }
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
+UIImage *NGSystemTabBarIconForState(UITabBar *bar, UIView *control, NSInteger index, NSInteger count, BOOL selected) {
+    if (NGSystemTabIsQQHost() && control && [control isKindOfClass:NGQQButtonClass()]) {
+        CGFloat scale = bar.traitCollection.displayScale;
+        if (!isfinite(scale) || scale <= 0) scale = bar.window.screen.scale ?: UIScreen.mainScreen.scale;
+        UIImage *qqImg = NGQQExtractButtonIcon(control, selected, scale);
+        if (qqImg) return qqImg;
+    }
+    return NGSystemTabBarIconForTab(bar, control, index, count);
+}
+
+NSString *NGSystemTabBadgeValue(UITabBar *bar, UIView *control, NSInteger index) {
+    NSArray<UITabBarItem *> *items = bar.items;
+    if (index >= 0 && (NSUInteger)index < items.count) {
+        NSString *native = items[(NSUInteger)index].badgeValue;
+        if (native.length > 0) return native;
+    }
+    if (!NGSystemTabIsQQHost() || !control) return nil;
+    UIView *root = NGFindQQToolBarRootView(control);
+    if (!root) return nil;
+
+    NSUInteger unread = 0;
+    SEL unreadSel = NSSelectorFromString(@"unreadCount");
+    if (unreadSel && [root respondsToSelector:unreadSel]) {
+        Method m = class_getInstanceMethod(object_getClass(root), unreadSel);
+        if (m && method_getNumberOfArguments(m) == 2) {
+            unread = ((NSUInteger (*)(id, SEL))objc_msgSend)(root, unreadSel);
+        }
+    }
+    if (unread == 0) {
+        SEL tagSel = NSSelectorFromString(@"unreadTagView");
+        if (tagSel && [root respondsToSelector:tagSel]) {
+            id tv = ((id (*)(id, SEL))objc_msgSend)(root, tagSel);
+            if ([tv isKindOfClass:UIView.class] && !((UIView *)tv).hidden && ((UIView *)tv).alpha > 0.01) {
+                if (unreadSel && [tv respondsToSelector:unreadSel]) {
+                    unread = ((NSUInteger (*)(id, SEL))objc_msgSend)(tv, unreadSel);
+                }
+            }
+        }
+    }
+    if (unread > 0) {
+        return unread > 99 ? @"99+" : [NSString stringWithFormat:@"%lu", (unsigned long)unread];
+    }
+
+    BOOL hasRed = NO;
+    SEL hasRedSel = NSSelectorFromString(@"hasRedBadge");
+    if (hasRedSel && [root respondsToSelector:hasRedSel]) {
+        hasRed = ((BOOL (*)(id, SEL))objc_msgSend)(root, hasRedSel);
+    }
+    if (hasRed) {
+        SEL textSel = NSSelectorFromString(@"redBadgeText");
+        if (textSel && [root respondsToSelector:textSel]) {
+            id txt = ((id (*)(id, SEL))objc_msgSend)(root, textSel);
+            if ([txt isKindOfClass:NSString.class]) {
+                NSString *trimmed = [(NSString *)txt stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if (trimmed.length > 0) return trimmed;
+            }
+        }
+        return @"\u200B";
+    }
+    SEL normalTagSel = NSSelectorFromString(@"normalTagView");
+    if (normalTagSel && [root respondsToSelector:normalTagSel]) {
+        id nv = ((id (*)(id, SEL))objc_msgSend)(root, normalTagSel);
+        if ([nv isKindOfClass:UIView.class] && !((UIView *)nv).hidden && ((UIView *)nv).alpha > 0.01) {
+            return @"\u200B";
+        }
+    }
+    return nil;
+}
+
+UIView *NGSystemTabSecondaryHostView(UITabBar *bar) {
+    if (!NGSystemTabIsQQHost() || !bar) return nil;
+    UIView *skin = NGFindQQSkinTabBar(bar);
+    if (!skin || [skin isDescendantOfView:bar]) return nil;
+    return skin;
+}
+
+BOOL NGSystemTabSecondaryHidden(UITabBar *bar) {
+    if (!NGSystemTabIsQQHost() || !bar) return NO;
+    UIView *skin = NGFindQQSkinTabBar(bar);
+    if (!skin) return NO;
+    return skin.hidden || skin.alpha <= 0.01;
+}
+
+UIUserInterfaceStyle NGSystemTabEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle) {
+    if (!NGSystemTabIsQQHost() || !bar) return baseStyle;
+    UIView *skin = NGFindQQSkinTabBar(bar);
+    if (skin) {
+        NSNumber *darkStyle = objc_getAssociatedObject(skin, &NGQQSkinDarkStyleAssocKey);
+        if (darkStyle != nil && darkStyle.boolValue) return UIUserInterfaceStyleDark;
+    }
+    return baseStyle;
+}
+
+void NGSystemTabSyncSecondaryMask(UITabBar *bar, BOOL presented) {
+    if (!NGSystemTabIsQQHost() || !pthread_main_np()) return;
+    UIView *skin = bar ? NGFindQQSkinTabBar(bar) : nil;
+    if (!presented || !skin || [skin isDescendantOfView:bar]) {
+        CALayer *prev = NGQQSkinWatchedLayer;
+        if (prev && NGQQSkinMaskLayer && prev.mask == NGQQSkinMaskLayer) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            prev.mask = nil;
+            [CATransaction commit];
+        }
+        NGQQSkinWatchedLayer = nil;
+        atomic_store_explicit(&NGQQSkinLayerPtrAtomic, NULL, memory_order_release);
+        return;
+    }
+    CALayer *layer = skin.layer;
+    if (!layer) return;
+    if (!NGQQSkinMaskLayer) {
+        NGQQSkinMaskLayer = [CALayer layer];
+        NGQQSkinMaskLayer.backgroundColor = UIColor.clearColor.CGColor;
+    }
+    if (NGQQSkinWatchedLayer != layer) {
+        CALayer *old = NGQQSkinWatchedLayer;
+        if (old && old.mask == NGQQSkinMaskLayer) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            old.mask = nil;
+            [CATransaction commit];
+        }
+        NGQQSkinWatchedLayer = layer;
+        atomic_store_explicit(&NGQQSkinLayerPtrAtomic, (__bridge void *)layer, memory_order_release);
+    }
+    if (layer.mask != NGQQSkinMaskLayer || !CGRectEqualToRect(NGQQSkinMaskLayer.frame, skin.bounds)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        NGQQSkinMaskLayer.frame = skin.bounds;
+        if (layer.mask != NGQQSkinMaskLayer) layer.mask = NGQQSkinMaskLayer;
+        [CATransaction commit];
+    }
+}
+
 BOOL NGSystemTabControlSelected(UIView *control) {
-    if (![control respondsToSelector:@selector(isSelected)]) return NO;
-    return ((BOOL (*)(id, SEL))objc_msgSend)(control, @selector(isSelected));
+    if ([control respondsToSelector:@selector(isSelected)]) {
+        if (((BOOL (*)(id, SEL))objc_msgSend)(control, @selector(isSelected))) return YES;
+    }
+    if (NGSystemTabIsQQHost()) {
+        UIView *root = NGFindQQToolBarRootView(control);
+        if (root && [root respondsToSelector:@selector(isSelected)]) {
+            return ((BOOL (*)(id, SEL))objc_msgSend)(root, @selector(isSelected));
+        }
+    }
+    return NO;
 }
 
 BOOL NGSystemTabControlEnabled(UIView *control) {
@@ -455,12 +953,138 @@ NSInteger NGSystemTabSelectedIndex(UITabBar *bar, NSArray<UIView *> *controls) {
     for (NSUInteger i = 0; i < controls.count; i++) {
         if (NGSystemTabControlSelected(controls[i])) return (NSInteger)i;
     }
+    if (NGSystemTabIsQQHost()) {
+        Class tbcCls = NGQQTabBarControllerClass();
+        SEL appSel = NSSelectorFromString(@"appQQTabBarController");
+        if (tbcCls && appSel && [tbcCls respondsToSelector:appSel]) {
+            id tbc = ((id (*)(id, SEL))objc_msgSend)(tbcCls, appSel);
+            if ([tbc isKindOfClass:UITabBarController.class] && ((UITabBarController *)tbc).tabBar == bar) {
+                NSUInteger idx = ((UITabBarController *)tbc).selectedIndex;
+                if (idx < controls.count) return (NSInteger)idx;
+            }
+        }
+    }
     return -1;
+}
+
+static BOOL NGQQActivateControl(UITabBar *bar, UIView *control, NSInteger index) {
+    if (!NGSystemTabIsQQHost() || ![control isKindOfClass:NGQQButtonClass()] || ![control isKindOfClass:UIControl.class]) {
+        return NO;
+    }
+    UIControl *button = (UIControl *)control;
+    if (!button.enabled) return NO;
+    UIView *skin = NGFindQQSkinTabBar(bar);
+    NSArray<UITabBarItem *> *items = bar.items;
+    NSInteger prevIndex = (bar.selectedItem && items) ? (NSInteger)[items indexOfObjectIdenticalTo:bar.selectedItem] : -1;
+
+    static CFTimeInterval lastSameTapTime = 0;
+    static NSInteger lastSameTapIndex = -1;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (index == prevIndex) {
+        BOOL isDouble = (lastSameTapIndex == index && (now - lastSameTapTime) <= 0.35);
+        lastSameTapTime = isDouble ? 0 : now;
+        lastSameTapIndex = index;
+        if (isDouble && skin) {
+            SEL dblSel = NSSelectorFromString(@"tabBarDoubleTap:");
+            Method m = dblSel ? class_getInstanceMethod(object_getClass(skin), dblSel) : NULL;
+            if (m && method_getNumberOfArguments(m) == 3) {
+                char ret[8] = {0}, arg[8] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, arg, sizeof(arg));
+                if (ret[0] == 'v' && arg[0] == '@') {
+                    id tapArg = nil;
+                    for (UIGestureRecognizer *gr in skin.gestureRecognizers) {
+                        if ([gr isKindOfClass:UITapGestureRecognizer.class] &&
+                            ((UITapGestureRecognizer *)gr).numberOfTapsRequired == 2) {
+                            tapArg = gr;
+                            break;
+                        }
+                    }
+                    ((void (*)(id, SEL, id))objc_msgSend)(skin, dblSel, tapArg ?: (id)button);
+                    return YES;
+                }
+            }
+        }
+    } else {
+        lastSameTapTime = 0;
+        lastSameTapIndex = index;
+    }
+
+    // 1. Standard UIControl target-action if registered on QQButton.
+    UIControlEvents nativeEvent = NGActivationEvent(button);
+    if (nativeEvent) {
+        [button sendActionsForControlEvents:nativeEvent];
+    } else {
+        // 2. QQButton internal single-tap gesture handler.
+        UITapGestureRecognizer *singleTap = nil;
+        for (UIGestureRecognizer *gr in button.gestureRecognizers) {
+            if ([gr isKindOfClass:UITapGestureRecognizer.class] &&
+                ((UITapGestureRecognizer *)gr).numberOfTapsRequired == 1) {
+                singleTap = (UITapGestureRecognizer *)gr;
+                break;
+            }
+        }
+        SEL tapSel = NSSelectorFromString(@"handleTapGesture:");
+        Method tm = tapSel ? class_getInstanceMethod(object_getClass(button), tapSel) : NULL;
+        if (singleTap && tm && method_getNumberOfArguments(tm) == 3) {
+            char ret[8] = {0}, arg[8] = {0};
+            method_getReturnType(tm, ret, sizeof(ret));
+            method_getArgumentType(tm, 2, arg, sizeof(arg));
+            if (ret[0] == 'v' && arg[0] == '@') {
+                ((void (*)(id, SEL, id))objc_msgSend)(button, tapSel, singleTap);
+            }
+        }
+    }
+
+    // 3. Direct QQSkinTabBar -onTabBarItemSingleClick: if selection did not advance yet.
+    BOOL switched = (items && (NSUInteger)index < items.count && bar.selectedItem == items[(NSUInteger)index]);
+    if (!switched && skin) {
+        SEL clickSel = NSSelectorFromString(@"onTabBarItemSingleClick:");
+        Method cm = clickSel ? class_getInstanceMethod(object_getClass(skin), clickSel) : NULL;
+        if (cm && method_getNumberOfArguments(cm) == 3) {
+            char ret[8] = {0}, arg[8] = {0};
+            method_getReturnType(cm, ret, sizeof(ret));
+            method_getArgumentType(cm, 2, arg, sizeof(arg));
+            if (ret[0] == 'v' && arg[0] == '@') {
+                ((void (*)(id, SEL, id))objc_msgSend)(skin, clickSel, button);
+                switched = (items && (NSUInteger)index < items.count && bar.selectedItem == items[(NSUInteger)index]);
+            }
+        }
+    }
+
+    // 4. Final fallback: drive QQTabBarController selectedIndex directly.
+    if (!switched && index != prevIndex) {
+        Class tbcCls = NGQQTabBarControllerClass();
+        UITabBarController *tbc = nil;
+        UIResponder *r = bar.nextResponder;
+        for (int hop = 0; r && hop < 8; ++hop) {
+            if ([r isKindOfClass:UITabBarController.class]) { tbc = (UITabBarController *)r; break; }
+            r = r.nextResponder;
+        }
+        if (!tbc && tbcCls) {
+            SEL appSel = NSSelectorFromString(@"appQQTabBarController");
+            if (appSel && [tbcCls respondsToSelector:appSel]) {
+                id obj = ((id (*)(id, SEL))objc_msgSend)(tbcCls, appSel);
+                if ([obj isKindOfClass:UITabBarController.class]) tbc = (UITabBarController *)obj;
+            }
+        }
+        if (tbc && (NSUInteger)index < tbc.viewControllers.count) {
+            tbc.selectedIndex = (NSUInteger)index;
+            if (items && (NSUInteger)index < items.count &&
+                [tbc respondsToSelector:@selector(tabBar:didSelectItem:)]) {
+                [tbc tabBar:bar didSelectItem:items[(NSUInteger)index]];
+            }
+        }
+    }
+    return YES;
 }
 
 BOOL NGActivateSystemTabControl(UITabBar *bar, UIView *control, NSInteger index) {
     if (!NSThread.isMainThread || NGSystemTabIsCapturing()) return NO;
     if (!bar || !control || !control.window || !bar.window || index < 0) return NO;
+    if (NGSystemTabIsQQHost() && [control isKindOfClass:NGQQButtonClass()]) {
+        return NGQQActivateControl(bar, control, index);
+    }
     Class buttonClass = NGTabBarButtonClass();
     if (![control isKindOfClass:buttonClass] || ![control isKindOfClass:UIControl.class]) return NO;
     UIControl *button = (UIControl *)control;
@@ -526,8 +1150,12 @@ static NSInteger NGFindWatchedLayerIndex(CALayer *layer) {
 }
 
 static BOOL NGIsWatchedLayerPtrFast(void *ptr) {
+    if (!ptr) return NO;
+    if (__builtin_expect(atomic_load_explicit(&NGQQSkinLayerPtrAtomic, memory_order_relaxed) == ptr, 0)) {
+        return YES;
+    }
     unsigned int count = atomic_load_explicit(&NGWatchedCountAtomic, memory_order_relaxed);
-    if (__builtin_expect(count == 0 || !ptr, 1)) return NO;
+    if (__builtin_expect(count == 0, 1)) return NO;
     if (count > NG_MAX_WATCHED_BARS) count = NG_MAX_WATCHED_BARS;
     for (unsigned int i = 0; i < count; ++i) {
         if (atomic_load_explicit(&NGWatchedLayerPtrsAtomic[i], memory_order_relaxed) == ptr) {
@@ -1119,6 +1747,17 @@ static void NGSetMask(CALayer *layer, SEL cmd, CALayer *mask) {
         return;
     }
     if (pthread_main_np()) {
+        if (atomic_load_explicit(&NGQQSkinLayerPtrAtomic, memory_order_relaxed) == (__bridge void *)layer) {
+            CALayer *watched = NGQQSkinWatchedLayer;
+            CALayer *expected = NGQQSkinMaskLayer;
+            if (!watched || !expected || watched != layer) {
+                NGQQSkinWatchedLayer = nil;
+                atomic_store_explicit(&NGQQSkinLayerPtrAtomic, NULL, memory_order_release);
+            } else if (mask != expected) {
+                NGOrigSetMask(layer, cmd, expected);
+                return;
+            }
+        }
         NSInteger idx = NGFindWatchedLayerIndex(layer);
         if (idx >= 0) {
             UITabBar *bar = NGWatchedBars[idx];
@@ -1595,6 +2234,326 @@ static void NGInstallPortalHooks(void) {
     }
 }
 
+static UIView *(*NGOrigQQSkinHit)(UIView *, SEL, CGPoint, UIEvent *);
+static void (*NGOrigQQSkinLayout)(UIView *, SEL);
+static void (*NGOrigQQSkinSetHidden)(UIView *, SEL, BOOL);
+static void (*NGOrigQQSkinSetAlpha)(UIView *, SEL, CGFloat);
+static void (*NGOrigQQSkinRefreshIcon)(UIView *, SEL, BOOL, BOOL);
+static void (*NGOrigQQSkinChangeStyle)(UIView *, SEL, BOOL, id);
+static void (*NGOrigQQSkinNotifyRefresh)(UIView *, SEL);
+static void (*NGOrigQQSkinNotifyTheme)(UIView *, SEL);
+static void (*NGOrigQQSkinNotifyHidden)(UIView *, SEL, id);
+static void (*NGOrigQQSkinNotifyHiddenPrivate)(UIView *, SEL, id);
+static void (*NGOrigQQRootDisplayUnread)(UIView *, SEL, NSUInteger);
+static void (*NGOrigQQRootDisplayUnreadTrace)(UIView *, SEL, NSUInteger, id);
+static void (*NGOrigQQRootRefreshUnread)(UIView *, SEL);
+static void (*NGOrigQQRootClearUnread)(UIView *, SEL);
+static void (*NGOrigQQRootDisplayNormalTag)(UIView *, SEL);
+static void (*NGOrigQQTBCChangeTabs)(UIViewController *, SEL, id);
+static void (*NGOrigQQTBCSetHiddenIOS18)(UIViewController *, SEL, BOOL, double);
+
+static BOOL NGQQUpdateQueued;
+
+static void NGQQScheduleBarUpdate(UITabBar *bar, BOOL wake) {
+    if (!bar || NGSystemTabIsCapturing()) return;
+    if (wake && pthread_main_np() && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+        [NGSystemTabsBridge wakePresentation:bar];
+    }
+    if (NGQQUpdateQueued) return;
+    NGQQUpdateQueued = YES;
+    __weak UITabBar *weakBar = bar;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NGQQUpdateQueued = NO;
+        UITabBar *strongBar = weakBar;
+        if (!strongBar || NGSystemTabIsCapturing()) return;
+        [NGSystemTabsBridge update:strongBar];
+        if ([NGSystemTabsBridge hasPresentedOverlay:strongBar]) {
+            [NGSystemTabsBridge wakePresentation:strongBar];
+        }
+    });
+}
+
+static UIView *NGQQSkinHit(UIView *skin, SEL cmd, CGPoint pt, UIEvent *event) {
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar && [NGSystemTabsBridge usesOverlay:bar]) {
+            if (!bar.hidden && !skin.hidden && skin.alpha > 0.01 && bar.alpha > 0.01 &&
+                bar.userInteractionEnabled &&
+                CGRectContainsPoint(CGRectInset(skin.bounds, -4.0, -16.0), pt)) {
+                UIView *overlay = [NGSystemTabsBridge overlayForHitTest:bar];
+                if (overlay && overlay.window == skin.window) {
+                    CGPoint mapped = [skin convertPoint:pt toView:overlay];
+                    if ([overlay pointInside:mapped withEvent:event]) {
+                        UIView *hit = [overlay hitTest:mapped withEvent:event];
+                        if (hit) return hit;
+                    }
+                }
+            }
+            return nil;
+        }
+    }
+    return NGOrigQQSkinHit(skin, cmd, pt, event);
+}
+
+static void NGQQSkinLayout(UIView *skin, SEL cmd) {
+    NGOrigQQSkinLayout(skin, cmd);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar) NGQQScheduleBarUpdate(bar, NO);
+    }
+}
+
+static void NGQQSkinSetHidden(UIView *skin, SEL cmd, BOOL hidden) {
+    BOOL changed = skin.hidden != hidden;
+    NGOrigQQSkinSetHidden(skin, cmd, hidden);
+    if (changed && pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar) NGQQScheduleBarUpdate(bar, YES);
+    }
+}
+
+static void NGQQSkinSetAlpha(UIView *skin, SEL cmd, CGFloat alpha) {
+    BOOL changed = fabs(skin.alpha - alpha) > 0.001;
+    NGOrigQQSkinSetAlpha(skin, cmd, alpha);
+    if (changed && pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar) NGQQScheduleBarUpdate(bar, YES);
+    }
+}
+
+static void NGQQSkinRefreshIcon(UIView *skin, SEL cmd, BOOL flag, BOOL fontChange) {
+    NGOrigQQSkinRefreshIcon(skin, cmd, flag, fontChange);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar) NGQQScheduleBarUpdate(bar, NO);
+    }
+}
+
+static void NGQQSkinChangeStyle(UIView *skin, SEL cmd, BOOL isDark, id item) {
+    NGOrigQQSkinChangeStyle(skin, cmd, isDark, item);
+    if (pthread_main_np()) {
+        objc_setAssociatedObject(skin, &NGQQSkinDarkStyleAssocKey, @(isDark), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!NGSystemTabIsCapturing()) {
+            UITabBar *bar = NGFindQQBarForSkin(skin);
+            if (bar) NGQQScheduleBarUpdate(bar, YES);
+        }
+    }
+}
+
+static void NGQQSkinNotifyRefresh(UIView *skin, SEL cmd) {
+    if (cmd == NSSelectorFromString(@"handleThemeChangeNotification")) {
+        if (NGOrigQQSkinNotifyTheme) NGOrigQQSkinNotifyTheme(skin, cmd);
+    } else if (NGOrigQQSkinNotifyRefresh) {
+        NGOrigQQSkinNotifyRefresh(skin, cmd);
+    }
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar) NGQQScheduleBarUpdate(bar, NO);
+    }
+}
+
+static void NGQQSkinNotifyHidden(UIView *skin, SEL cmd, id note) {
+    if (cmd == NSSelectorFromString(@"p_handleQQTabBarControllerHidden:")) {
+        if (NGOrigQQSkinNotifyHiddenPrivate) NGOrigQQSkinNotifyHiddenPrivate(skin, cmd, note);
+    } else if (NGOrigQQSkinNotifyHidden) {
+        NGOrigQQSkinNotifyHidden(skin, cmd, note);
+    }
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar) NGQQScheduleBarUpdate(bar, YES);
+    }
+}
+
+static void NGQQRootDisplayUnread(UIView *root, SEL cmd, NSUInteger count) {
+    NGOrigQQRootDisplayUnread(root, cmd, count);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForView(root);
+        if (bar) NGQQScheduleBarUpdate(bar, NO);
+    }
+}
+
+static void NGQQRootDisplayUnreadTrace(UIView *root, SEL cmd, NSUInteger count, id trace) {
+    NGOrigQQRootDisplayUnreadTrace(root, cmd, count, trace);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForView(root);
+        if (bar) NGQQScheduleBarUpdate(bar, NO);
+    }
+}
+
+static void NGQQRootRefreshUnread(UIView *root, SEL cmd) {
+    NGOrigQQRootRefreshUnread(root, cmd);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForView(root);
+        if (bar) NGQQScheduleBarUpdate(bar, NO);
+    }
+}
+
+static void NGQQRootClearUnread(UIView *root, SEL cmd) {
+    NGOrigQQRootClearUnread(root, cmd);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForView(root);
+        if (bar) NGQQScheduleBarUpdate(bar, NO);
+    }
+}
+
+static void NGQQRootDisplayNormalTag(UIView *root, SEL cmd) {
+    NGOrigQQRootDisplayNormalTag(root, cmd);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForView(root);
+        if (bar) NGQQScheduleBarUpdate(bar, NO);
+    }
+}
+
+static void NGQQTBCChangeTabs(UIViewController *tbc, SEL cmd, id tabs) {
+    NGOrigQQTBCChangeTabs(tbc, cmd, tabs);
+    if (pthread_main_np() && !NGSystemTabIsCapturing() && [tbc isKindOfClass:UITabBarController.class]) {
+        NGQQScheduleBarUpdate(((UITabBarController *)tbc).tabBar, YES);
+    }
+}
+
+static void NGQQTBCSetHiddenIOS18(UIViewController *tbc, SEL cmd, BOOL hidden, double duration) {
+    NGOrigQQTBCSetHiddenIOS18(tbc, cmd, hidden, duration);
+    if (pthread_main_np() && !NGSystemTabIsCapturing() && [tbc isKindOfClass:UITabBarController.class]) {
+        NGQQScheduleBarUpdate(((UITabBarController *)tbc).tabBar, YES);
+    }
+}
+
+static void NGInstallQQHooks(void) {
+    static BOOL gQQHooksInstalled = NO;
+    if (gQQHooksInstalled || !NGSystemTabIsQQHost()) return;
+    gQQHooksInstalled = YES;
+
+    Class skinCls = NGQQSkinTabBarClass();
+    if (skinCls) {
+        if (!NGOrigQQSkinHit) {
+            SEL hitSel = @selector(hitTest:withEvent:);
+            Method hm = class_getInstanceMethod(skinCls, hitSel);
+            if (hm && method_getNumberOfArguments(hm) == 4) {
+                char ret[8] = {0}, pt[64] = {0}, ev[8] = {0};
+                method_getReturnType(hm, ret, sizeof(ret));
+                method_getArgumentType(hm, 2, pt, sizeof(pt));
+                method_getArgumentType(hm, 3, ev, sizeof(ev));
+                if (ret[0] == '@' && strcmp(pt, @encode(CGPoint)) == 0 && ev[0] == '@') {
+                    IMP orig = method_getImplementation(hm);
+                    if (orig && orig != (IMP)NGQQSkinHit) {
+                        NGOrigQQSkinHit = (UIView *(*)(UIView *, SEL, CGPoint, UIEvent *))orig;
+                        if (!class_addMethod(skinCls, hitSel, (IMP)NGQQSkinHit, method_getTypeEncoding(hm))) {
+                            NGOrigQQSkinHit = (UIView *(*)(UIView *, SEL, CGPoint, UIEvent *))method_setImplementation(hm, (IMP)NGQQSkinHit);
+                        }
+                    }
+                }
+            }
+        }
+        NGInstall(skinCls, @selector(layoutSubviews), (IMP)NGQQSkinLayout, (IMP *)&NGOrigQQSkinLayout, 2);
+        NGInstallArg(skinCls, @selector(setHidden:), (IMP)NGQQSkinSetHidden, (IMP *)&NGOrigQQSkinSetHidden, @encode(BOOL));
+        NGInstallArg(skinCls, @selector(setAlpha:), (IMP)NGQQSkinSetAlpha, (IMP *)&NGOrigQQSkinSetAlpha, @encode(CGFloat));
+
+        SEL refSel = NSSelectorFromString(@"refreshIconStyle:fontChange:");
+        if (refSel && !NGOrigQQSkinRefreshIcon) {
+            Method m = class_getInstanceMethod(skinCls, refSel);
+            if (m && method_getNumberOfArguments(m) == 4) {
+                char ret[8] = {0}, a0[16] = {0}, a1[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                if (ret[0] == 'v' && strcmp(a0, @encode(BOOL)) == 0 && strcmp(a1, @encode(BOOL)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)NGQQSkinRefreshIcon) {
+                        NGOrigQQSkinRefreshIcon = (void (*)(UIView *, SEL, BOOL, BOOL))orig;
+                        if (!class_addMethod(skinCls, refSel, (IMP)NGQQSkinRefreshIcon, method_getTypeEncoding(m))) {
+                            NGOrigQQSkinRefreshIcon = (void (*)(UIView *, SEL, BOOL, BOOL))method_setImplementation(m, (IMP)NGQQSkinRefreshIcon);
+                        }
+                    }
+                }
+            }
+        }
+        SEL styleSel = NSSelectorFromString(@"changeStyleOfTabBar:tabbarItem:");
+        if (styleSel && !NGOrigQQSkinChangeStyle) {
+            Method m = class_getInstanceMethod(skinCls, styleSel);
+            if (m && method_getNumberOfArguments(m) == 4) {
+                char ret[8] = {0}, a0[16] = {0}, a1[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                if (ret[0] == 'v' && strcmp(a0, @encode(BOOL)) == 0 && a1[0] == '@') {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)NGQQSkinChangeStyle) {
+                        NGOrigQQSkinChangeStyle = (void (*)(UIView *, SEL, BOOL, id))orig;
+                        if (!class_addMethod(skinCls, styleSel, (IMP)NGQQSkinChangeStyle, method_getTypeEncoding(m))) {
+                            NGOrigQQSkinChangeStyle = (void (*)(UIView *, SEL, BOOL, id))method_setImplementation(m, (IMP)NGQQSkinChangeStyle);
+                        }
+                    }
+                }
+            }
+        }
+        SEL notifRef = NSSelectorFromString(@"handleSkinTabBarRefreshNoitification");
+        if (notifRef) NGInstall(skinCls, notifRef, (IMP)NGQQSkinNotifyRefresh, (IMP *)&NGOrigQQSkinNotifyRefresh, 2);
+        SEL themeRef = NSSelectorFromString(@"handleThemeChangeNotification");
+        if (themeRef) NGInstall(skinCls, themeRef, (IMP)NGQQSkinNotifyRefresh, (IMP *)&NGOrigQQSkinNotifyTheme, 2);
+        SEL hidNoti = NSSelectorFromString(@"handleQQTabBarControllerHiddenNoti:");
+        if (hidNoti) NGInstall(skinCls, hidNoti, (IMP)NGQQSkinNotifyHidden, (IMP *)&NGOrigQQSkinNotifyHidden, 3);
+        SEL hidPriv = NSSelectorFromString(@"p_handleQQTabBarControllerHidden:");
+        if (hidPriv) NGInstall(skinCls, hidPriv, (IMP)NGQQSkinNotifyHidden, (IMP *)&NGOrigQQSkinNotifyHiddenPrivate, 3);
+    }
+
+    Class rootCls = NGQQToolBarRootViewClass();
+    if (rootCls) {
+        SEL u1 = NSSelectorFromString(@"displayWithUnreadCount:");
+        if (u1) NGInstallArg(rootCls, u1, (IMP)NGQQRootDisplayUnread, (IMP *)&NGOrigQQRootDisplayUnread, @encode(NSUInteger));
+        SEL u2 = NSSelectorFromString(@"displayWithUnreadCount:traceInfo:");
+        if (u2 && !NGOrigQQRootDisplayUnreadTrace) {
+            Method m = class_getInstanceMethod(rootCls, u2);
+            if (m && method_getNumberOfArguments(m) == 4) {
+                char ret[8] = {0}, a0[16] = {0}, a1[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                if (ret[0] == 'v' && strcmp(a0, @encode(NSUInteger)) == 0 && a1[0] == '@') {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)NGQQRootDisplayUnreadTrace) {
+                        NGOrigQQRootDisplayUnreadTrace = (void (*)(UIView *, SEL, NSUInteger, id))orig;
+                        if (!class_addMethod(rootCls, u2, (IMP)NGQQRootDisplayUnreadTrace, method_getTypeEncoding(m))) {
+                            NGOrigQQRootDisplayUnreadTrace = (void (*)(UIView *, SEL, NSUInteger, id))method_setImplementation(m, (IMP)NGQQRootDisplayUnreadTrace);
+                        }
+                    }
+                }
+            }
+        }
+        SEL refU = NSSelectorFromString(@"refreshUnreadTagView");
+        if (refU) NGInstall(rootCls, refU, (IMP)NGQQRootRefreshUnread, (IMP *)&NGOrigQQRootRefreshUnread, 2);
+        SEL clrU = NSSelectorFromString(@"clearUnread");
+        if (clrU) NGInstall(rootCls, clrU, (IMP)NGQQRootClearUnread, (IMP *)&NGOrigQQRootClearUnread, 2);
+        SEL normU = NSSelectorFromString(@"displayNormalTagHint");
+        if (normU) NGInstall(rootCls, normU, (IMP)NGQQRootDisplayNormalTag, (IMP *)&NGOrigQQRootDisplayNormalTag, 2);
+    }
+
+    Class tbcCls = NGQQTabBarControllerClass();
+    if (tbcCls) {
+        SEL chTabs = NSSelectorFromString(@"changeDisplayTabs:");
+        if (chTabs) NGInstall(tbcCls, chTabs, (IMP)NGQQTBCChangeTabs, (IMP *)&NGOrigQQTBCChangeTabs, 3);
+        SEL hid18 = NSSelectorFromString(@"setTabBarHiddenForIOS18:withAnimationIn:");
+        if (hid18 && !NGOrigQQTBCSetHiddenIOS18) {
+            Method m = class_getInstanceMethod(tbcCls, hid18);
+            if (m && method_getNumberOfArguments(m) == 4) {
+                char ret[8] = {0}, a0[16] = {0}, a1[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                if (ret[0] == 'v' && strcmp(a0, @encode(BOOL)) == 0 && strcmp(a1, @encode(double)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)NGQQTBCSetHiddenIOS18) {
+                        NGOrigQQTBCSetHiddenIOS18 = (void (*)(UIViewController *, SEL, BOOL, double))orig;
+                        if (!class_addMethod(tbcCls, hid18, (IMP)NGQQTBCSetHiddenIOS18, method_getTypeEncoding(m))) {
+                            NGOrigQQTBCSetHiddenIOS18 = (void (*)(UIViewController *, SEL, BOOL, double))method_setImplementation(m, (IMP)NGQQTBCSetHiddenIOS18);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    NGSystemTabNote(@"qq-hooks-installed", nil);
+}
+
 static void NGInstallAll(void) {
     NGSystemTabNote(@"loaded-own-replacement", nil);
     Class cls = UITabBar.class;
@@ -1612,6 +2571,7 @@ static void NGInstallAll(void) {
     NGInstallSnapshotHooks(cls);
     NGInstallLayerHooks();
     NGInstallPortalHooks();
+    if (NGSystemTabIsQQHost()) NGInstallQQHooks();
     NGSystemTabNote(NGOrigLayout ? @"own-replacement-hooks-installed" : @"layout-hook-rejected", nil);
 }
 

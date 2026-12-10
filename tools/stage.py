@@ -179,6 +179,13 @@ def tabbar(s):
 
     private func ngLayoutBadge(_ label: UILabel, beside icon: CGRect, width: CGFloat) {
         guard !label.isHidden else { return }
+        if label.text == "\\u{200B}" {
+            label.layer.cornerRadius = 4
+            let x: CGFloat = min(width - 9, icon.maxX - 2)
+            label.frame = CGRect(x: max(0, x), y: max(0, icon.minY), width: 8, height: 8)
+            return
+        }
+        label.layer.cornerRadius = 8
         let textWidth: CGFloat = label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat(16))).width
         let w: CGFloat = min(max(16, textWidth + 8), max(16, width - 4))
         let end: CGFloat = min(width - 1, icon.midX + 9 + w / 2)

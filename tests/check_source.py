@@ -20,9 +20,16 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.2'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.3'
     for file in [*ROOT.glob('tools/*.py'), *ROOT.glob('tests/*.py')]:
         ast.parse(file.read_text(), filename=str(file))
+    host_src = (ROOT/'Sources/Host.m').read_text()
+    for qq_token in ('NGSystemTabIsQQHost', 'QQSkinTabBar', 'QQToolBarRootView', 'QQButton',
+                     'NGSystemTabBarIconForState', 'NGSystemTabBadgeValue',
+                     'NGSystemTabSecondaryHostView', 'NGSystemTabSecondaryHidden',
+                     'NGSystemTabEffectiveStyle', 'NGSystemTabSyncSecondaryMask',
+                     'NGInstallQQHooks'):
+        assert qq_token in host_src, qq_token
     bridge = (ROOT/'Sources/Bridge.swift').read_text()
     assert 'win.safeAreaInsets.bottom + 5 - 63' in bridge
     assert 'width: box.width - 28, height: 63' in bridge
