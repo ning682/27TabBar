@@ -98,6 +98,7 @@ private struct TabData: Equatable {
     private var hostOffset: CGPoint = .zero
     private var hasHostOffset = false
     private var idlePresentationFrames = 0
+    private var transitionTrackUntil: TimeInterval = 0
     private var isBackgrounded = false
     private var lastPeriodicBounds: CGRect = .null
     private var lastPeriodicFrame: CGRect = .null
@@ -135,7 +136,7 @@ private struct TabData: Equatable {
     private func hasActiveAnimation(on bar: UITabBar, upTo win: UIWindow) -> Bool {
         var layer: CALayer? = bar.layer
         var depth = 0
-        while let current = layer, depth < 6 {
+        while let current = layer, depth < 12 {
             if let keys = current.animationKeys(), !keys.isEmpty { return true }
             if current === win.layer { break }
             layer = current.superlayer
@@ -147,7 +148,7 @@ private struct TabData: Equatable {
     private func hasAncestorPresentationOffset(for parent: UIView, upTo win: UIWindow) -> Bool {
         var view: UIView? = parent
         var depth = 0
-        while let current = view, depth < 6 {
+        while let current = view, depth < 12 {
             if current === win { break }
             let model = current.layer
             if let pres = model.presentation(),
@@ -217,6 +218,13 @@ private struct TabData: Equatable {
     private func presentationFrame(for bar: UITabBar) -> (target: CGRect, opacity: CGFloat, matchesModel: Bool) {
         let model = bar.layer
         let presentation = model.presentation()
+        if presentation == nil, let keys = model.animationKeys(), !keys.isEmpty {
+            let held = (!lastSyncFrame.isNull && !lastSyncFrame.isEmpty) ? lastSyncFrame : glass.frame
+            if !held.isEmpty {
+                let heldOpacity = glass.isHidden ? CGFloat(model.opacity) : max(glass.alpha, CGFloat(model.opacity))
+                return (held, heldOpacity, false)
+            }
+        }
         let origin = presentation?.frame.origin ?? model.frame.origin
         let opacity = CGFloat(presentation?.opacity ?? model.opacity)
         let dx = origin.x - model.frame.minX
@@ -260,9 +268,13 @@ private struct TabData: Equatable {
         idlePresentationFrames = 0
     }
 
-    func wakePresentation() {
+    func wakePresentation(forDuration duration: TimeInterval = 0) {
         guard canUpdate(), isPresented, !isBackgrounded,
               UIApplication.shared.applicationState != .background else { return }
+        if duration > 0 {
+            let until = ProcessInfo.processInfo.systemUptime + duration
+            if until > transitionTrackUntil { transitionTrackUntil = until }
+        }
         syncPresentation()
         startPresentationTracking()
     }
@@ -293,15 +305,26 @@ private struct TabData: Equatable {
         let info = presentationFrame(for: bar)
         let offscreen = isOffscreen(info.target, parent: parent, in: win)
         let hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
-        if glass.isHidden != hidden { glass.isHidden = hidden; changed = true }
-        if !hidden {
-            if glass.alpha != info.opacity { glass.alpha = info.opacity; changed = true }
-            if !glass.ngHostIsInteracting, !info.target.isEmpty, lastSyncFrame != info.target || glass.frame != info.target {
+        let needHidden = glass.isHidden != hidden
+        let needAlpha = !hidden && abs(glass.alpha - info.opacity) > 0.001
+        let needFrame = !hidden && !glass.ngHostIsInteracting && !info.target.isEmpty && (lastSyncFrame != info.target || glass.frame != info.target)
+        let needMask = bar.layer.mask !== nativeMask
+        let needMaskFrame = nativeMask.frame != bar.bounds
+        if needHidden || needAlpha || needFrame || needMask || needMaskFrame {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if needFrame {
                 glass.frame = info.target
                 lastSyncFrame = info.target
-                changed = true
             }
-        } else if glass.ngHostIsInteracting {
+            if needAlpha { glass.alpha = info.opacity }
+            if needHidden { glass.isHidden = hidden }
+            if needMask { bar.layer.mask = nativeMask }
+            if needMaskFrame { nativeMask.frame = bar.bounds }
+            CATransaction.commit()
+            changed = true
+        }
+        if hidden && glass.ngHostIsInteracting {
             glass.ngCancelInteractionIfNeeded()
         }
         let interactive = !hidden && bar.isUserInteractionEnabled
@@ -312,13 +335,11 @@ private struct TabData: Equatable {
         if timer == nil {
             startMetadataTimer(mount: generation)
         }
-        // Match standalone 27TabBar 0.5: reassert nativeMask whenever UIKit resets it.
-        if bar.layer.mask !== nativeMask { bar.layer.mask = nativeMask; changed = true }
-        if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds; changed = true }
         NGSystemTabWatchBarLayer(bar, nativeMask)
         NGSystemTabSyncSecondaryMask(bar, true)
 
-        if changed || !info.matchesModel || hasActiveAnimation(on: bar, upTo: win) {
+        let keepingTransitionAlive = ProcessInfo.processInfo.systemUptime < transitionTrackUntil
+        if changed || !info.matchesModel || keepingTransitionAlive || hasActiveAnimation(on: bar, upTo: win) {
             idlePresentationFrames = 0
         } else {
             idlePresentationFrames += 1
@@ -566,6 +587,7 @@ private struct TabData: Equatable {
         if let win = bar.window, !isBackgrounded, UIApplication.shared.applicationState != .background {
             startMetadataTimer(mount: generation)
             let animating = hasActiveAnimation(on: bar, upTo: win) || !info.matchesModel || offscreen
+                || ProcessInfo.processInfo.systemUptime < transitionTrackUntil
             if animating {
                 startPresentationTracking()
             }
@@ -799,6 +821,11 @@ private struct TabData: Equatable {
     @objc(wakePresentation:) static func wakePresentation(_ bar: UITabBar) {
         guard Thread.isMainThread, !NGSystemTabIsCapturing() else { return }
         states.object(forKey: bar)?.wakePresentation()
+    }
+
+    @objc(wakeTransition:duration:) static func wakeTransition(_ bar: UITabBar, duration: Double) {
+        guard Thread.isMainThread, !NGSystemTabIsCapturing() else { return }
+        states.object(forKey: bar)?.wakePresentation(forDuration: max(duration, 0))
     }
 
     @objc(suspend:) static func suspend(_ bar: UITabBar) {

@@ -20,7 +20,7 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.3'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.4'
     for file in [*ROOT.glob('tools/*.py'), *ROOT.glob('tests/*.py')]:
         ast.parse(file.read_text(), filename=str(file))
     host_src = (ROOT/'Sources/Host.m').read_text()
@@ -28,9 +28,11 @@ def check():
                      'NGSystemTabBarIconForState', 'NGSystemTabBadgeValue',
                      'NGSystemTabSecondaryHostView', 'NGSystemTabSecondaryHidden',
                      'NGSystemTabEffectiveStyle', 'NGSystemTabSyncSecondaryMask',
-                     'NGInstallQQHooks'):
+                     'NGInstallQQHooks', 'ngMakeLiveSnapshotView',
+                     'wakeTransition:', 'NGQQNavWillShow', 'NGQQNavDidShow', 'NGFrame'):
         assert qq_token in host_src, qq_token
     bridge = (ROOT/'Sources/Bridge.swift').read_text()
+    assert '@objc(wakeTransition:duration:)' in bridge
     assert 'win.safeAreaInsets.bottom + 5 - 63' in bridge
     assert 'width: box.width - 28, height: 63' in bridge
     shader = ROOT/'Vendor/Theseus/Sources/Theseus/Shaders/TheseusShaders.metal'

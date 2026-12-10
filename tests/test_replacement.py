@@ -142,6 +142,8 @@ qqSecondaryHidden = false
 qqEffectiveStyleOverride = nil
 SystemTabsBridge.update(bar)
 precondition(!glass.isHidden && glass.overrideUserInterfaceStyle == .unspecified)
+SystemTabsBridge.wakeTransition(bar, duration: 0.5)
+precondition(!glass.isHidden)
 SystemTabsBridge.detach(bar);precondition(bar.layer.mask==nil && !qqSecondaryMaskActive)
 qqHostMode = false
 qqSecondaryHost = nil

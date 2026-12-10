@@ -17,6 +17,7 @@
 + (void)detach:(UITabBar *)bar;
 + (void)suspend:(UITabBar *)bar;
 + (void)wakePresentation:(UITabBar *)bar;
++ (void)wakeTransition:(UITabBar *)bar duration:(double)duration;
 + (BOOL)usesOverlay:(UITabBar *)bar;
 + (BOOL)hasPresentedOverlay:(UITabBar *)bar;
 + (UIView * _Nullable)overlayViewForBar:(UITabBar *)bar;
@@ -67,6 +68,7 @@ static void NGLayout(UITabBar *bar, SEL cmd);
 static void NGWindow(UITabBar *bar, SEL cmd);
 static void NGSelected(UITabBar *bar, SEL cmd, UITabBarItem *item);
 static void NGSuperview(UITabBar *bar, SEL cmd);
+static void NGFrame(UITabBar *bar, SEL cmd, CGRect frame);
 static void NGCenter(UITabBar *bar, SEL cmd, CGPoint center);
 static void NGBounds(UITabBar *bar, SEL cmd, CGRect bounds);
 static void NGHidden(UITabBar *bar, SEL cmd, BOOL hidden);
@@ -82,9 +84,11 @@ static Class NGQQSkinTabBarClass(void);
 static Class NGQQButtonClass(void);
 static Class NGQQToolBarRootViewClass(void);
 static Class NGQQTabBarControllerClass(void);
+static Class NGQQNavigationControllerClass(void);
 static UIView *NGFindQQSkinTabBar(UITabBar *bar);
 static UITabBar *NGFindQQBarForSkin(UIView *skin);
 static UITabBar *NGFindQQBarForView(UIView *view);
+static UITabBar *NGFindQQBarForNav(UINavigationController *nav);
 static UIView *NGFindQQToolBarRootView(UIView *control);
 static UIView *NGFindQQButtonInRootView(UIView *root);
 static NSArray<UIView *> *NGQQTabControls(UITabBar *bar, NSInteger expectedCount);
@@ -93,8 +97,15 @@ static BOOL NGQQActivateControl(UITabBar *bar, UIView *control, NSInteger index)
 static void NGQQScheduleBarUpdate(UITabBar *bar, BOOL wake);
 static UIView *NGQQSkinHit(UIView *skin, SEL cmd, CGPoint pt, UIEvent *event);
 static void NGQQSkinLayout(UIView *skin, SEL cmd);
+static void NGQQSkinSetFrame(UIView *skin, SEL cmd, CGRect frame);
+static void NGQQSkinSetCenter(UIView *skin, SEL cmd, CGPoint center);
+static void NGQQSkinSetTransform(UIView *skin, SEL cmd, CGAffineTransform transform);
+static void NGQQSkinSuperview(UIView *skin, SEL cmd);
 static void NGQQSkinSetHidden(UIView *skin, SEL cmd, BOOL hidden);
 static void NGQQSkinSetAlpha(UIView *skin, SEL cmd, CGFloat alpha);
+static UIView *NGQQSkinSnapshotView(UIView *skin, SEL cmd, BOOL afterUpdates);
+static UIView *NGQQSkinResizableSnapshotView(UIView *skin, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets);
+static BOOL NGQQSkinDrawHierarchy(UIView *skin, SEL cmd, CGRect rect, BOOL afterUpdates);
 static void NGQQSkinRefreshIcon(UIView *skin, SEL cmd, BOOL flag, BOOL fontChange);
 static void NGQQSkinChangeStyle(UIView *skin, SEL cmd, BOOL isDark, id item);
 static void NGQQSkinNotifyRefresh(UIView *skin, SEL cmd);
@@ -105,7 +116,13 @@ static void NGQQRootRefreshUnread(UIView *root, SEL cmd);
 static void NGQQRootClearUnread(UIView *root, SEL cmd);
 static void NGQQRootDisplayNormalTag(UIView *root, SEL cmd);
 static void NGQQTBCChangeTabs(UIViewController *tbc, SEL cmd, id tabs);
+static void NGQQTBCSetToolBarHidden(UIViewController *tbc, SEL cmd, BOOL hidden);
 static void NGQQTBCSetHiddenIOS18(UIViewController *tbc, SEL cmd, BOOL hidden, double duration);
+static void NGQQNavWillShow(UINavigationController *nav, SEL cmd, UINavigationController *nc, UIViewController *vc, BOOL animated);
+static void NGQQNavDidShow(UINavigationController *nav, SEL cmd, UINavigationController *nc, UIViewController *vc, BOOL animated);
+static void NGQQNavBeginInteractive(UINavigationController *nav, SEL cmd);
+static void NGQQNavWillPopArg(UINavigationController *nav, SEL cmd, id vc);
+static void NGQQNavDismissDidEnd(UINavigationController *nav, SEL cmd, BOOL finished, BOOL cancelled);
 static void NGInstallQQHooks(void);
 static void NGInstallAll(void);
 
@@ -197,6 +214,13 @@ static Class NGQQTabBarControllerClass(void) {
     static Class cached;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ cached = NSClassFromString(@"QQTabBarController"); });
+    return cached;
+}
+
+static Class NGQQNavigationControllerClass(void) {
+    static Class cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cached = NSClassFromString(@"QQNavigationController"); });
     return cached;
 }
 
@@ -316,6 +340,24 @@ static UITabBar *NGFindQQBarForView(UIView *view) {
         if ([cur isKindOfClass:UITabBar.class]) return (UITabBar *)cur;
         if (skinCls && [cur isKindOfClass:skinCls]) return NGFindQQBarForSkin(cur);
         cur = cur.superview;
+    }
+    return nil;
+}
+
+static UITabBar *NGFindQQBarForNav(UINavigationController *nav) {
+    if ([nav isKindOfClass:UIViewController.class]) {
+        UITabBarController *tbc = nav.tabBarController;
+        if (tbc && tbc.tabBar) return tbc.tabBar;
+    }
+    Class tbcCls = NGQQTabBarControllerClass();
+    if (tbcCls) {
+        SEL appSel = NSSelectorFromString(@"appQQTabBarController");
+        if (appSel && [tbcCls respondsToSelector:appSel]) {
+            id tbc = ((id (*)(id, SEL))objc_msgSend)(tbcCls, appSel);
+            if ([tbc isKindOfClass:UITabBarController.class]) {
+                return ((UITabBarController *)tbc).tabBar;
+            }
+        }
     }
     return nil;
 }
@@ -873,7 +915,13 @@ BOOL NGSystemTabSecondaryHidden(UITabBar *bar) {
     if (!NGSystemTabIsQQHost() || !bar) return NO;
     UIView *skin = NGFindQQSkinTabBar(bar);
     if (!skin) return NO;
-    return skin.hidden || skin.alpha <= 0.01;
+    if (skin.hidden) return YES;
+    CGFloat opacity = skin.alpha;
+    if (skin.layer.animationKeys.count > 0) {
+        CALayer *pres = skin.layer.presentationLayer;
+        if (pres) opacity = pres.opacity;
+    }
+    return opacity <= 0.01;
 }
 
 UIUserInterfaceStyle NGSystemTabEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle) {
@@ -1238,8 +1286,19 @@ static Class NGPortalLayerClass;
 static UITabBar *NGFindWatchedBarForLayer(CALayer *layer, BOOL *outIsExact) {
     if (outIsExact) *outIsExact = NO;
     if (!layer || NGWatchedCount == 0) return nil;
+    void *qqSkinPtr = atomic_load_explicit(&NGQQSkinLayerPtrAtomic, memory_order_relaxed);
     CALayer *cur = layer;
     for (int hop = 0; cur && hop < 8; ++hop) {
+        if (qqSkinPtr && (__bridge void *)cur == qqSkinPtr) {
+            CALayer *watchedSkin = NGQQSkinWatchedLayer;
+            if (watchedSkin == cur && [watchedSkin.delegate isKindOfClass:UIView.class]) {
+                UITabBar *qqBar = NGFindQQBarForSkin((UIView *)watchedSkin.delegate);
+                if (qqBar && NGFindWatchedLayerIndex(qqBar.layer) >= 0) {
+                    if (outIsExact) *outIsExact = (hop == 0);
+                    return qqBar;
+                }
+            }
+        }
         NSInteger idx = NGFindWatchedLayerIndex(cur);
         if (idx >= 0) {
             UITabBar *bar = NGWatchedBars[idx];
@@ -1259,8 +1318,16 @@ static UITabBar *NGFindWatchedBarForLayer(CALayer *layer, BOOL *outIsExact) {
 static UITabBar *NGFindWatchedBarForView(UIView *view, BOOL *outIsExact) {
     if (outIsExact) *outIsExact = NO;
     if (!view || NGWatchedCount == 0) return nil;
+    Class qqSkinCls = NGSystemTabIsQQHost() ? NGQQSkinTabBarClass() : Nil;
     UIView *cur = view;
     for (int hop = 0; cur && hop < 8; ++hop) {
+        if (qqSkinCls && [cur isKindOfClass:qqSkinCls]) {
+            UITabBar *qqBar = NGFindQQBarForSkin(cur);
+            if (qqBar && NGFindWatchedLayerIndex(qqBar.layer) >= 0) {
+                if (outIsExact) *outIsExact = (hop == 0);
+                return qqBar;
+            }
+        }
         if ([cur isKindOfClass:UITabBar.class]) {
             NSInteger idx = NGFindWatchedLayerIndex(cur.layer);
             if (idx >= 0) {
@@ -1364,24 +1431,10 @@ static void NGRenderOverlayInContextUnlocked(UIView *overlay, CGRect frameInBar,
         CGFloat radius = MIN(bounds.size.width, bounds.size.height) * 0.5;
         CGPathRef pill = CGPathCreateWithRoundedRect(bounds, radius, radius, NULL);
         if (pill) {
-            CGContextSaveGState(ctx);
-            CGContextSetShadowWithColor(
-                ctx,
-                CGSizeMake(0.0, 4.0),
-                dark ? 12.0 : 10.0,
-                [UIColor colorWithWhite:0.0 alpha:(dark ? 0.30 : 0.09)].CGColor
-            );
             CGContextAddPath(ctx, pill);
-            CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:(dark ? 0.14 : 0.98)
-                                                                  alpha:(reduce ? 1.0 : (dark ? 0.92 : 0.94))].CGColor);
+            CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:(dark ? 0.145 : 0.992)
+                                                                  alpha:(reduce ? 1.0 : (dark ? 0.96 : 0.985))].CGColor);
             CGContextFillPath(ctx);
-            CGContextRestoreGState(ctx);
-
-            CGContextAddPath(ctx, pill);
-            CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:(dark ? 1.0 : 0.0)
-                                                                    alpha:(dark ? 0.14 : 0.06)].CGColor);
-            CGContextSetLineWidth(ctx, 0.5);
-            CGContextStrokePath(ctx);
             CGPathRelease(pill);
         }
         [overlay.layer renderInContext:ctx];
@@ -1429,7 +1482,14 @@ static UIView *NGMakeOverlaySnapshotView(UITabBar *bar, CGRect rect, BOOL afterU
     wrap.clipsToBounds = NO;
     wrap.userInteractionEnabled = NO;
     UIView *snap = nil;
-    if (afterUpdates && !overlay.hidden && overlay.window != nil && overlay.alpha > 0.01 && !CGRectIsEmpty(overlay.bounds)) {
+    SEL liveSel = NSSelectorFromString(@"ngMakeLiveSnapshotView");
+    if (liveSel && [overlay respondsToSelector:liveSel]) {
+        id liveObj = ((id (*)(id, SEL))objc_msgSend)(overlay, liveSel);
+        if ([liveObj isKindOfClass:UIView.class]) {
+            snap = (UIView *)liveObj;
+        }
+    }
+    if (!snap && afterUpdates && !overlay.hidden && overlay.window != nil && overlay.alpha > 0.01 && !CGRectIsEmpty(overlay.bounds)) {
         snap = [overlay snapshotViewAfterScreenUpdates:YES];
     }
     if (snap) {
@@ -1448,6 +1508,7 @@ static UIView *NGMakeOverlaySnapshotView(UITabBar *bar, CGRect rect, BOOL afterU
     }
     NGInOverlaySnapshot = NO;
     NGSystemTabNote(@"snapshot-bar-intercepted", bar);
+    [NGSystemTabsBridge wakeTransition:bar duration:0.65];
     return wrap;
 }
 
@@ -1915,6 +1976,7 @@ static void (*NGOrigLayout)(UITabBar *, SEL);
 static void (*NGOrigWindow)(UITabBar *, SEL);
 static void (*NGOrigSelected)(UITabBar *, SEL, UITabBarItem *);
 static void (*NGOrigSuperview)(UITabBar *, SEL);
+static void (*NGOrigFrame)(UITabBar *, SEL, CGRect);
 static void (*NGOrigCenter)(UITabBar *, SEL, CGPoint);
 static void (*NGOrigBounds)(UITabBar *, SEL, CGRect);
 static void (*NGOrigHidden)(UITabBar *, SEL, BOOL);
@@ -1941,7 +2003,7 @@ static void NGWindow(UITabBar *bar, SEL cmd) {
         if (!bar.window) [NGSystemTabsBridge suspend:bar];
         else {
             [NGSystemTabsBridge update:bar];
-            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) [NGSystemTabsBridge wakeTransition:bar duration:0.65];
         }
     }
 }
@@ -1957,43 +2019,50 @@ static void NGSuperview(UITabBar *bar, SEL cmd) {
     if (!bar.superview || !bar.window) [NGSystemTabsBridge suspend:bar];
     else {
         [NGSystemTabsBridge update:bar];
-        if ([NGSystemTabsBridge hasPresentedOverlay:bar]) [NGSystemTabsBridge wakePresentation:bar];
+        if ([NGSystemTabsBridge hasPresentedOverlay:bar]) [NGSystemTabsBridge wakeTransition:bar duration:0.65];
     }
+}
+
+static void NGFrame(UITabBar *bar, SEL cmd, CGRect frame) {
+    BOOL changed = !CGRectEqualToRect(bar.frame, frame);
+    NGOrigFrame(bar, cmd, frame);
+    if ((changed || bar.layer.animationKeys.count > 0) && NGIsBaseBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar])
+        [NGSystemTabsBridge wakeTransition:bar duration:0.65];
 }
 
 static void NGCenter(UITabBar *bar, SEL cmd, CGPoint center) {
     BOOL changed = !CGPointEqualToPoint(bar.center, center);
     NGOrigCenter(bar, cmd, center);
     if ((changed || bar.layer.animationKeys.count > 0) && NGIsBaseBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar])
-        [NGSystemTabsBridge wakePresentation:bar];
+        [NGSystemTabsBridge wakeTransition:bar duration:0.65];
 }
 
 static void NGBounds(UITabBar *bar, SEL cmd, CGRect bounds) {
     BOOL changed = !CGRectEqualToRect(bar.bounds, bounds);
     NGOrigBounds(bar, cmd, bounds);
     if ((changed || bar.layer.animationKeys.count > 0) && NGIsBaseBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar])
-        [NGSystemTabsBridge wakePresentation:bar];
+        [NGSystemTabsBridge wakeTransition:bar duration:0.65];
 }
 
 static void NGHidden(UITabBar *bar, SEL cmd, BOOL hidden) {
     BOOL changed = bar.hidden != hidden;
     NGOrigHidden(bar, cmd, hidden);
     if ((changed || bar.layer.animationKeys.count > 0) && NGIsBaseBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar])
-        [NGSystemTabsBridge wakePresentation:bar];
+        [NGSystemTabsBridge wakeTransition:bar duration:0.65];
 }
 
 static void NGAlpha(UITabBar *bar, SEL cmd, CGFloat alpha) {
     BOOL changed = fabs(bar.alpha - alpha) > 0.001;
     NGOrigAlpha(bar, cmd, alpha);
     if ((changed || bar.layer.animationKeys.count > 0) && NGIsBaseBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar])
-        [NGSystemTabsBridge wakePresentation:bar];
+        [NGSystemTabsBridge wakeTransition:bar duration:0.65];
 }
 
 static void NGTransform(UITabBar *bar, SEL cmd, CGAffineTransform transform) {
     BOOL changed = !CGAffineTransformEqualToTransform(bar.transform, transform);
     NGOrigTransform(bar, cmd, transform);
     if ((changed || bar.layer.animationKeys.count > 0) && NGIsBaseBar(bar) && [NGSystemTabsBridge hasPresentedOverlay:bar])
-        [NGSystemTabsBridge wakePresentation:bar];
+        [NGSystemTabsBridge wakeTransition:bar duration:0.65];
 }
 
 static void NGUserInteraction(UITabBar *bar, SEL cmd, BOOL enabled) {
@@ -2244,20 +2313,34 @@ static void (*NGOrigQQSkinNotifyRefresh)(UIView *, SEL);
 static void (*NGOrigQQSkinNotifyTheme)(UIView *, SEL);
 static void (*NGOrigQQSkinNotifyHidden)(UIView *, SEL, id);
 static void (*NGOrigQQSkinNotifyHiddenPrivate)(UIView *, SEL, id);
+static void (*NGOrigQQSkinSetFrame)(UIView *, SEL, CGRect);
+static void (*NGOrigQQSkinSetCenter)(UIView *, SEL, CGPoint);
+static void (*NGOrigQQSkinSetTransform)(UIView *, SEL, CGAffineTransform);
+static void (*NGOrigQQSkinSuperview)(UIView *, SEL);
+static UIView *(*NGOrigQQSkinSnapshotView)(UIView *, SEL, BOOL);
+static UIView *(*NGOrigQQSkinResizableSnapshotView)(UIView *, SEL, CGRect, BOOL, UIEdgeInsets);
+static BOOL (*NGOrigQQSkinDrawHierarchy)(UIView *, SEL, CGRect, BOOL);
 static void (*NGOrigQQRootDisplayUnread)(UIView *, SEL, NSUInteger);
 static void (*NGOrigQQRootDisplayUnreadTrace)(UIView *, SEL, NSUInteger, id);
 static void (*NGOrigQQRootRefreshUnread)(UIView *, SEL);
 static void (*NGOrigQQRootClearUnread)(UIView *, SEL);
 static void (*NGOrigQQRootDisplayNormalTag)(UIView *, SEL);
 static void (*NGOrigQQTBCChangeTabs)(UIViewController *, SEL, id);
+static void (*NGOrigQQTBCSetToolBarHidden)(UIViewController *, SEL, BOOL);
 static void (*NGOrigQQTBCSetHiddenIOS18)(UIViewController *, SEL, BOOL, double);
+static void (*NGOrigQQNavWillShow)(UINavigationController *, SEL, UINavigationController *, UIViewController *, BOOL);
+static void (*NGOrigQQNavDidShow)(UINavigationController *, SEL, UINavigationController *, UIViewController *, BOOL);
+static void (*NGOrigQQNavWillPop)(UINavigationController *, SEL, id);
+static void (*NGOrigQQNavWillPopToRoot)(UINavigationController *, SEL, id);
+static void (*NGOrigQQNavDidPop)(UINavigationController *, SEL);
+static void (*NGOrigQQNavDismissDidEnd)(UINavigationController *, SEL, BOOL, BOOL);
 
 static BOOL NGQQUpdateQueued;
 
 static void NGQQScheduleBarUpdate(UITabBar *bar, BOOL wake) {
     if (!bar || NGSystemTabIsCapturing()) return;
     if (wake && pthread_main_np() && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
-        [NGSystemTabsBridge wakePresentation:bar];
+        [NGSystemTabsBridge wakeTransition:bar duration:0.65];
     }
     if (NGQQUpdateQueued) return;
     NGQQUpdateQueued = YES;
@@ -2268,7 +2351,7 @@ static void NGQQScheduleBarUpdate(UITabBar *bar, BOOL wake) {
         if (!strongBar || NGSystemTabIsCapturing()) return;
         [NGSystemTabsBridge update:strongBar];
         if ([NGSystemTabsBridge hasPresentedOverlay:strongBar]) {
-            [NGSystemTabsBridge wakePresentation:strongBar];
+            [NGSystemTabsBridge wakeTransition:strongBar duration:wake ? 0.45 : 0.15];
         }
     });
 }
@@ -2301,6 +2384,83 @@ static void NGQQSkinLayout(UIView *skin, SEL cmd) {
         UITabBar *bar = NGFindQQBarForSkin(skin);
         if (bar) NGQQScheduleBarUpdate(bar, NO);
     }
+}
+
+static void NGQQSkinSetFrame(UIView *skin, SEL cmd, CGRect frame) {
+    BOOL changed = !CGRectEqualToRect(skin.frame, frame);
+    NGOrigQQSkinSetFrame(skin, cmd, frame);
+    if ((changed || skin.layer.animationKeys.count > 0) && pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+            [NGSystemTabsBridge wakeTransition:bar duration:0.65];
+        }
+    }
+}
+
+static void NGQQSkinSetCenter(UIView *skin, SEL cmd, CGPoint center) {
+    BOOL changed = !CGPointEqualToPoint(skin.center, center);
+    NGOrigQQSkinSetCenter(skin, cmd, center);
+    if ((changed || skin.layer.animationKeys.count > 0) && pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+            [NGSystemTabsBridge wakeTransition:bar duration:0.65];
+        }
+    }
+}
+
+static void NGQQSkinSetTransform(UIView *skin, SEL cmd, CGAffineTransform transform) {
+    BOOL changed = !CGAffineTransformEqualToTransform(skin.transform, transform);
+    NGOrigQQSkinSetTransform(skin, cmd, transform);
+    if ((changed || skin.layer.animationKeys.count > 0) && pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+            [NGSystemTabsBridge wakeTransition:bar duration:0.65];
+        }
+    }
+}
+
+static void NGQQSkinSuperview(UIView *skin, SEL cmd) {
+    NGOrigQQSkinSuperview(skin, cmd);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar) NGQQScheduleBarUpdate(bar, YES);
+    }
+}
+
+static UIView *NGQQSkinSnapshotView(UIView *skin, SEL cmd, BOOL afterUpdates) {
+    if (!NGInOverlaySnapshot && pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+            CGRect rectInBar = [skin convertRect:skin.bounds toView:bar];
+            if (CGRectIsEmpty(rectInBar)) rectInBar = bar.bounds;
+            UIView *wrap = NGMakeOverlaySnapshotView(bar, rectInBar, afterUpdates);
+            if (wrap) return wrap;
+        }
+    }
+    return NGOrigQQSkinSnapshotView(skin, cmd, afterUpdates);
+}
+
+static UIView *NGQQSkinResizableSnapshotView(UIView *skin, SEL cmd, CGRect rect, BOOL afterUpdates, UIEdgeInsets capInsets) {
+    if (!NGInOverlaySnapshot && pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+            CGRect rectInBar = [skin convertRect:rect toView:bar];
+            if (CGRectIsEmpty(rectInBar)) rectInBar = bar.bounds;
+            UIView *wrap = NGMakeOverlaySnapshotView(bar, rectInBar, afterUpdates);
+            if (wrap) return wrap;
+        }
+    }
+    return NGOrigQQSkinResizableSnapshotView(skin, cmd, rect, afterUpdates, capInsets);
+}
+
+static BOOL NGQQSkinDrawHierarchy(UIView *skin, SEL cmd, CGRect rect, BOOL afterUpdates) {
+    if (!NGInOverlaySnapshot && pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar && [NGSystemTabsBridge hasPresentedOverlay:bar]) {
+            return NGDrawHierarchy(bar, cmd, rect, afterUpdates);
+        }
+    }
+    return NGOrigQQSkinDrawHierarchy(skin, cmd, rect, afterUpdates);
 }
 
 static void NGQQSkinSetHidden(UIView *skin, SEL cmd, BOOL hidden) {
@@ -2411,10 +2571,99 @@ static void NGQQTBCChangeTabs(UIViewController *tbc, SEL cmd, id tabs) {
     }
 }
 
+static void NGQQTBCSetToolBarHidden(UIViewController *tbc, SEL cmd, BOOL hidden) {
+    NGOrigQQTBCSetToolBarHidden(tbc, cmd, hidden);
+    if (pthread_main_np() && !NGSystemTabIsCapturing() && [tbc isKindOfClass:UITabBarController.class]) {
+        UITabBar *bar = ((UITabBarController *)tbc).tabBar;
+        if (bar) {
+            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) [NGSystemTabsBridge wakeTransition:bar duration:0.65];
+            NGQQScheduleBarUpdate(bar, YES);
+        }
+    }
+}
+
 static void NGQQTBCSetHiddenIOS18(UIViewController *tbc, SEL cmd, BOOL hidden, double duration) {
     NGOrigQQTBCSetHiddenIOS18(tbc, cmd, hidden, duration);
     if (pthread_main_np() && !NGSystemTabIsCapturing() && [tbc isKindOfClass:UITabBarController.class]) {
-        NGQQScheduleBarUpdate(((UITabBarController *)tbc).tabBar, YES);
+        UITabBar *bar = ((UITabBarController *)tbc).tabBar;
+        if (bar) {
+            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) [NGSystemTabsBridge wakeTransition:bar duration:MAX(duration + 0.25, 0.65)];
+            NGQQScheduleBarUpdate(bar, YES);
+        }
+    }
+}
+
+static void NGQQNavWillShow(UINavigationController *nav, SEL cmd, UINavigationController *nc, UIViewController *vc, BOOL animated) {
+    NGOrigQQNavWillShow(nav, cmd, nc, vc, animated);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForNav(nc ?: nav);
+        if (bar) {
+            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) {
+                [NGSystemTabsBridge wakeTransition:bar duration:animated ? 0.85 : 0.30];
+            }
+            NGQQScheduleBarUpdate(bar, YES);
+        }
+    }
+}
+
+static void NGQQNavDidShow(UINavigationController *nav, SEL cmd, UINavigationController *nc, UIViewController *vc, BOOL animated) {
+    NGOrigQQNavDidShow(nav, cmd, nc, vc, animated);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForNav(nc ?: nav);
+        if (bar) {
+            [NGSystemTabsBridge update:bar];
+            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) {
+                [NGSystemTabsBridge wakeTransition:bar duration:0.35];
+            }
+            NGQQScheduleBarUpdate(bar, YES);
+        }
+    }
+}
+
+static void NGQQNavBeginInteractive(UINavigationController *nav, SEL cmd) {
+    if (cmd == NSSelectorFromString(@"didPopViewControllers")) {
+        if (NGOrigQQNavDidPop) NGOrigQQNavDidPop(nav, cmd);
+    }
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForNav(nav);
+        if (bar) {
+            [NGSystemTabsBridge update:bar];
+            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) {
+                [NGSystemTabsBridge wakeTransition:bar duration:0.85];
+            }
+            NGQQScheduleBarUpdate(bar, YES);
+        }
+    }
+}
+
+static void NGQQNavWillPopArg(UINavigationController *nav, SEL cmd, id vc) {
+    if (cmd == NSSelectorFromString(@"willPopToRootViewController:")) {
+        if (NGOrigQQNavWillPopToRoot) NGOrigQQNavWillPopToRoot(nav, cmd, vc);
+    } else if (NGOrigQQNavWillPop) {
+        NGOrigQQNavWillPop(nav, cmd, vc);
+    }
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForNav(nav);
+        if (bar) {
+            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) {
+                [NGSystemTabsBridge wakeTransition:bar duration:0.85];
+            }
+            NGQQScheduleBarUpdate(bar, YES);
+        }
+    }
+}
+
+static void NGQQNavDismissDidEnd(UINavigationController *nav, SEL cmd, BOOL finished, BOOL cancelled) {
+    NGOrigQQNavDismissDidEnd(nav, cmd, finished, cancelled);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        UITabBar *bar = NGFindQQBarForNav(nav);
+        if (bar) {
+            [NGSystemTabsBridge update:bar];
+            if ([NGSystemTabsBridge hasPresentedOverlay:bar]) {
+                [NGSystemTabsBridge wakeTransition:bar duration:0.35];
+            }
+            NGQQScheduleBarUpdate(bar, YES);
+        }
     }
 }
 
@@ -2445,8 +2694,71 @@ static void NGInstallQQHooks(void) {
             }
         }
         NGInstall(skinCls, @selector(layoutSubviews), (IMP)NGQQSkinLayout, (IMP *)&NGOrigQQSkinLayout, 2);
+        NGInstall(skinCls, @selector(didMoveToSuperview), (IMP)NGQQSkinSuperview, (IMP *)&NGOrigQQSkinSuperview, 2);
+        NGInstallArg(skinCls, @selector(setFrame:), (IMP)NGQQSkinSetFrame, (IMP *)&NGOrigQQSkinSetFrame, @encode(CGRect));
+        NGInstallArg(skinCls, @selector(setCenter:), (IMP)NGQQSkinSetCenter, (IMP *)&NGOrigQQSkinSetCenter, @encode(CGPoint));
+        NGInstallArg(skinCls, @selector(setTransform:), (IMP)NGQQSkinSetTransform, (IMP *)&NGOrigQQSkinSetTransform, @encode(CGAffineTransform));
         NGInstallArg(skinCls, @selector(setHidden:), (IMP)NGQQSkinSetHidden, (IMP *)&NGOrigQQSkinSetHidden, @encode(BOOL));
         NGInstallArg(skinCls, @selector(setAlpha:), (IMP)NGQQSkinSetAlpha, (IMP *)&NGOrigQQSkinSetAlpha, @encode(CGFloat));
+
+        if (!NGOrigQQSkinSnapshotView) {
+            SEL sel = @selector(snapshotViewAfterScreenUpdates:);
+            Method m = class_getInstanceMethod(skinCls, sel);
+            if (m && method_getNumberOfArguments(m) == 3) {
+                char ret[8] = {0}, a0[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                if (ret[0] == '@' && strcmp(a0, @encode(BOOL)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)NGQQSkinSnapshotView) {
+                        NGOrigQQSkinSnapshotView = (UIView *(*)(UIView *, SEL, BOOL))orig;
+                        if (!class_addMethod(skinCls, sel, (IMP)NGQQSkinSnapshotView, method_getTypeEncoding(m))) {
+                            NGOrigQQSkinSnapshotView = (UIView *(*)(UIView *, SEL, BOOL))method_setImplementation(m, (IMP)NGQQSkinSnapshotView);
+                        }
+                    }
+                }
+            }
+        }
+        if (!NGOrigQQSkinResizableSnapshotView) {
+            SEL sel = @selector(resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:);
+            Method m = class_getInstanceMethod(skinCls, sel);
+            if (m && method_getNumberOfArguments(m) == 5) {
+                char ret[8] = {0}, a0[64] = {0}, a1[16] = {0}, a2[64] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                method_getArgumentType(m, 4, a2, sizeof(a2));
+                if (ret[0] == '@' && strcmp(a0, @encode(CGRect)) == 0 &&
+                    strcmp(a1, @encode(BOOL)) == 0 && strcmp(a2, @encode(UIEdgeInsets)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)NGQQSkinResizableSnapshotView) {
+                        NGOrigQQSkinResizableSnapshotView = (UIView *(*)(UIView *, SEL, CGRect, BOOL, UIEdgeInsets))orig;
+                        if (!class_addMethod(skinCls, sel, (IMP)NGQQSkinResizableSnapshotView, method_getTypeEncoding(m))) {
+                            NGOrigQQSkinResizableSnapshotView = (UIView *(*)(UIView *, SEL, CGRect, BOOL, UIEdgeInsets))method_setImplementation(m, (IMP)NGQQSkinResizableSnapshotView);
+                        }
+                    }
+                }
+            }
+        }
+        if (!NGOrigQQSkinDrawHierarchy) {
+            SEL sel = @selector(drawViewHierarchyInRect:afterScreenUpdates:);
+            Method m = class_getInstanceMethod(skinCls, sel);
+            if (m && method_getNumberOfArguments(m) == 4) {
+                char ret[16] = {0}, a0[64] = {0}, a1[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                if (strcmp(ret, @encode(BOOL)) == 0 && strcmp(a0, @encode(CGRect)) == 0 && strcmp(a1, @encode(BOOL)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)NGQQSkinDrawHierarchy) {
+                        NGOrigQQSkinDrawHierarchy = (BOOL (*)(UIView *, SEL, CGRect, BOOL))orig;
+                        if (!class_addMethod(skinCls, sel, (IMP)NGQQSkinDrawHierarchy, method_getTypeEncoding(m))) {
+                            NGOrigQQSkinDrawHierarchy = (BOOL (*)(UIView *, SEL, CGRect, BOOL))method_setImplementation(m, (IMP)NGQQSkinDrawHierarchy);
+                        }
+                    }
+                }
+            }
+        }
 
         SEL refSel = NSSelectorFromString(@"refreshIconStyle:fontChange:");
         if (refSel && !NGOrigQQSkinRefreshIcon) {
@@ -2531,6 +2843,8 @@ static void NGInstallQQHooks(void) {
     if (tbcCls) {
         SEL chTabs = NSSelectorFromString(@"changeDisplayTabs:");
         if (chTabs) NGInstall(tbcCls, chTabs, (IMP)NGQQTBCChangeTabs, (IMP *)&NGOrigQQTBCChangeTabs, 3);
+        SEL toolHid = NSSelectorFromString(@"setToolBarHidden:");
+        if (toolHid) NGInstallArg(tbcCls, toolHid, (IMP)NGQQTBCSetToolBarHidden, (IMP *)&NGOrigQQTBCSetToolBarHidden, @encode(BOOL));
         SEL hid18 = NSSelectorFromString(@"setTabBarHiddenForIOS18:withAnimationIn:");
         if (hid18 && !NGOrigQQTBCSetHiddenIOS18) {
             Method m = class_getInstanceMethod(tbcCls, hid18);
@@ -2551,6 +2865,75 @@ static void NGInstallQQHooks(void) {
             }
         }
     }
+
+    Class navCls = NGQQNavigationControllerClass();
+    if (navCls) {
+        SEL willShowSel = @selector(navigationController:willShowViewController:animated:);
+        if (!NGOrigQQNavWillShow) {
+            Method m = class_getInstanceMethod(navCls, willShowSel);
+            if (m && method_getNumberOfArguments(m) == 5) {
+                char ret[8] = {0}, a0[16] = {0}, a1[16] = {0}, a2[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                method_getArgumentType(m, 4, a2, sizeof(a2));
+                if (ret[0] == 'v' && a0[0] == '@' && a1[0] == '@' && strcmp(a2, @encode(BOOL)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)NGQQNavWillShow) {
+                        NGOrigQQNavWillShow = (void (*)(UINavigationController *, SEL, UINavigationController *, UIViewController *, BOOL))orig;
+                        if (!class_addMethod(navCls, willShowSel, (IMP)NGQQNavWillShow, method_getTypeEncoding(m))) {
+                            NGOrigQQNavWillShow = (void (*)(UINavigationController *, SEL, UINavigationController *, UIViewController *, BOOL))method_setImplementation(m, (IMP)NGQQNavWillShow);
+                        }
+                    }
+                }
+            }
+        }
+        SEL didShowSel = @selector(navigationController:didShowViewController:animated:);
+        if (!NGOrigQQNavDidShow) {
+            Method m = class_getInstanceMethod(navCls, didShowSel);
+            if (m && method_getNumberOfArguments(m) == 5) {
+                char ret[8] = {0}, a0[16] = {0}, a1[16] = {0}, a2[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                method_getArgumentType(m, 4, a2, sizeof(a2));
+                if (ret[0] == 'v' && a0[0] == '@' && a1[0] == '@' && strcmp(a2, @encode(BOOL)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)NGQQNavDidShow) {
+                        NGOrigQQNavDidShow = (void (*)(UINavigationController *, SEL, UINavigationController *, UIViewController *, BOOL))orig;
+                        if (!class_addMethod(navCls, didShowSel, (IMP)NGQQNavDidShow, method_getTypeEncoding(m))) {
+                            NGOrigQQNavDidShow = (void (*)(UINavigationController *, SEL, UINavigationController *, UIViewController *, BOOL))method_setImplementation(m, (IMP)NGQQNavDidShow);
+                        }
+                    }
+                }
+            }
+        }
+        SEL willPopSel = NSSelectorFromString(@"willPopViewController:");
+        if (willPopSel) NGInstall(navCls, willPopSel, (IMP)NGQQNavWillPopArg, (IMP *)&NGOrigQQNavWillPop, 3);
+        SEL willPopRootSel = NSSelectorFromString(@"willPopToRootViewController:");
+        if (willPopRootSel) NGInstall(navCls, willPopRootSel, (IMP)NGQQNavWillPopArg, (IMP *)&NGOrigQQNavWillPopToRoot, 3);
+        SEL didPopSel = NSSelectorFromString(@"didPopViewControllers");
+        if (didPopSel) NGInstall(navCls, didPopSel, (IMP)NGQQNavBeginInteractive, (IMP *)&NGOrigQQNavDidPop, 2);
+        SEL dismissEndSel = NSSelectorFromString(@"dismissAnimationDidEnd:cancelled:");
+        if (dismissEndSel && !NGOrigQQNavDismissDidEnd) {
+            Method m = class_getInstanceMethod(navCls, dismissEndSel);
+            if (m && method_getNumberOfArguments(m) == 4) {
+                char ret[8] = {0}, a0[16] = {0}, a1[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                if (ret[0] == 'v' && strcmp(a0, @encode(BOOL)) == 0 && strcmp(a1, @encode(BOOL)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)NGQQNavDismissDidEnd) {
+                        NGOrigQQNavDismissDidEnd = (void (*)(UINavigationController *, SEL, BOOL, BOOL))orig;
+                        if (!class_addMethod(navCls, dismissEndSel, (IMP)NGQQNavDismissDidEnd, method_getTypeEncoding(m))) {
+                            NGOrigQQNavDismissDidEnd = (void (*)(UINavigationController *, SEL, BOOL, BOOL))method_setImplementation(m, (IMP)NGQQNavDismissDidEnd);
+                        }
+                    }
+                }
+            }
+        }
+    }
     NGSystemTabNote(@"qq-hooks-installed", nil);
 }
 
@@ -2562,6 +2945,7 @@ static void NGInstallAll(void) {
     NGInstall(cls, @selector(didMoveToWindow), (IMP)NGWindow, (IMP *)&NGOrigWindow, 2);
     NGInstall(cls, @selector(setSelectedItem:), (IMP)NGSelected, (IMP *)&NGOrigSelected, 3);
     NGInstall(cls, @selector(didMoveToSuperview), (IMP)NGSuperview, (IMP *)&NGOrigSuperview, 2);
+    NGInstallArg(cls, @selector(setFrame:), (IMP)NGFrame, (IMP *)&NGOrigFrame, @encode(CGRect));
     NGInstallArg(cls, @selector(setCenter:), (IMP)NGCenter, (IMP *)&NGOrigCenter, @encode(CGPoint));
     NGInstallArg(cls, @selector(setBounds:), (IMP)NGBounds, (IMP *)&NGOrigBounds, @encode(CGRect));
     NGInstallArg(cls, @selector(setHidden:), (IMP)NGHidden, (IMP *)&NGOrigHidden, @encode(BOOL));
