@@ -74,6 +74,8 @@ final class Harness {
     var pillRestFrame = CGRect.zero
     var ngActivateNative: ((Int) -> Int?)?, onItemSelected: ((Int) -> Void)?
     var ngOnInteractionEnded: (() -> Void)?
+    var ngDeferDragActivation = false
+    var ngPendingDragActivationIndex: Int?
     let selectionView = Glass(), liftDriver = Driver(), bodyGainDriver = Driver()
     let pillFadeDriver = Driver(), flexSpreadDriver = Driver()
     var opens = 0, closes = 0, refreshes = 0, calls: [Int] = []
@@ -99,6 +101,13 @@ final class Harness {
         selectionAnimator?.cancel() // same cancellation order as production show
     }
     func hideTheseus() { closes += 1; isCollapsingLens = true }
+    func ngFlushPendingDragActivation() {
+        guard let pending = ngPendingDragActivationIndex else { return }
+        ngPendingDragActivationIndex = nil
+        if let confirmed = ngActivateNative?(pending), items.indices.contains(confirmed) {
+            selectedIndex = confirmed
+        }
+    }
     func ngInvalidatePageFrames() { refreshes += 1 }
     func resetFlexGlow() {}
     func updateHoveredItem(lensCenterX: CGFloat) {}

@@ -20,7 +20,7 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.6'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.7'
     for file in [*ROOT.glob('tools/*.py'), *ROOT.glob('tests/*.py')]:
         ast.parse(file.read_text(), filename=str(file))
     host_src = (ROOT/'Sources/Host.m').read_text()
@@ -142,6 +142,13 @@ def check():
         assert 'selectionView.layer.render(in: context)' not in tab
         assert 'ngFixedCanvasFrame()' in tab and 'ngFixedLensBoxSize()' in tab
         assert 'ngBeginReparenting()' in tab and 'ngEndReparenting()' in tab and 'if ngIsReparenting { return }' in tab
+        assert 'ngReparentDepth' in tab and 'var ngDeferDragActivation = false' in tab
+        assert 'ngFlushPendingDragActivation()' in tab and 'finishEpsilon: shrinkEpsilon' in tab
+        assert 'if ngDeferDragActivation {' in tab
+        bridge_src = (ROOT / 'Sources/Bridge.swift').read_text()
+        assert 'glass.ngDeferDragActivation = ngIsWeChatHost || NGSystemTabIsQQHost()' in bridge_src
+        assert 'private var inTabActivation = false' in bridge_src
+        assert 'let protectHost = (NGSystemTabIsQQHost() || ngIsWeChatHost) && glass.window != nil' in bridge_src
         assert 'ngHostedNoWeightJump' in tab
         assert 'showsSelectedIcon: ngUseHostPosition ? isSelected : (isSelected && !isDragging)' in tab
         assert 'performFixedViewportRender(' in renderer

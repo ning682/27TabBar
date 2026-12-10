@@ -52,20 +52,41 @@ def tabbar(s):
 
     var ngHostIsInteracting: Bool { isDragging || isCollapsingLens }
     var ngOnInteractionEnded: (() -> Void)?
-    private var ngIsReparenting = false
+    var ngDeferDragActivation = false
+    private var ngPendingDragActivationIndex: Int?
+    private var ngReparentDepth = 0
+    var ngIsReparenting: Bool { ngReparentDepth > 0 }
 
     func ngBeginReparenting() {
-        ngIsReparenting = true
+        ngReparentDepth += 1
         theseusView?.ngIsReparenting = true
     }
 
     func ngEndReparenting() {
-        ngIsReparenting = false
-        theseusView?.ngIsReparenting = false
+        if ngReparentDepth > 0 { ngReparentDepth -= 1 }
+        let active = ngReparentDepth > 0
+        theseusView?.ngIsReparenting = active
+        guard !active else { return }
         if window == nil {
             teardownTheseus()
         } else if isDragging || isCollapsingLens {
             theseusView?.resumeRendering()
+        }
+    }
+
+    private func ngFlushPendingDragActivation() {
+        guard let pending = ngPendingDragActivationIndex else { return }
+        ngPendingDragActivationIndex = nil
+        guard window != nil, !isHidden, isUserInteractionEnabled,
+              items.indices.contains(pending), items[pending].ngEnabled else { return }
+        if let confirmed = ngActivateNative?(pending), items.indices.contains(confirmed) {
+            if confirmed != selectedIndex {
+                isCommittingDrag = true
+                selectedIndex = confirmed
+                isCommittingDrag = false
+                updateSelectionViewFrame(animated: false)
+                applyItemStates(selectedAt: confirmed, animated: false)
+            }
         }
     }
 
@@ -260,7 +281,20 @@ def tabbar(s):
     s = replace(s, '''    private var startTime: CFTimeInterval = 0''',
                 '''    private var startTime: CFTimeInterval = 0
     private var lastTickTime: CFTimeInterval = 0
-    private var elapsedTime: TimeInterval = 0''')
+    private var elapsedTime: TimeInterval = 0
+    private var finishEpsilon: CGFloat = 0.002''')
+    s = replace(s, '''        spring: TheseusTabBar.Spring,
+        onTick: @escaping (CGRect, CGFloat) -> Void,''',
+                '''        spring: TheseusTabBar.Spring,
+        finishEpsilon: CGFloat = 0.002,
+        onTick: @escaping (CGRect, CGFloat) -> Void,''')
+    s = replace(s, '''        self.spring = spring
+        self.onTick = onTick''',
+                '''        self.spring = spring
+        self.finishEpsilon = finishEpsilon
+        self.onTick = onTick''')
+    s = replace(s, '''        let finished = elapsed >= spring.settle || (elapsed > 0.15 && abs(1 - raw) < 0.002)''',
+                '''        let finished = elapsed >= spring.settle || (elapsed > 0.15 && abs(1 - raw) < finishEpsilon)''')
     s = replace(s, '''        startTime = CACurrentMediaTime()
         isRunning = true''',
                 '''        let now = CACurrentMediaTime()

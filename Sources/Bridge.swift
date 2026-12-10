@@ -101,6 +101,7 @@ private struct TabData: Equatable {
     private var transitionTrackUntil: TimeInterval = 0
     private var isBackgrounded = false
     private var pendingDeferredUpdate = false
+    private var inTabActivation = false
     private var lastPeriodicBounds: CGRect = .null
     private var lastPeriodicFrame: CGRect = .null
     private var lastPeriodicTransform: CGAffineTransform = .identity
@@ -120,6 +121,7 @@ private struct TabData: Equatable {
         glass.autoresizingMask = []
         glass.barHeight = 63
         glass.ngUseHostPosition = true
+        glass.ngDeferDragActivation = ngIsWeChatHost || NGSystemTabIsQQHost()
         glass.ngActivateNative = { [weak self] index in self?.activate(index) }
         glass.ngOnInteractionEnded = { [weak self] in
             guard let self, self.pendingDeferredUpdate else { return }
@@ -137,9 +139,10 @@ private struct TabData: Equatable {
     }
 
     func reparentGlass(to parent: UIView, above anchor: UIView?) {
-        let sameWindow = glass.window != nil && glass.window === parent.window
-        if sameWindow { glass.ngBeginReparenting() }
-        defer { if sameWindow { glass.ngEndReparenting() } }
+        let preserve = (glass.window != nil && glass.window === parent.window)
+            || ((glass.ngHostIsInteracting || inTabActivation) && parent.window != nil)
+        if preserve { glass.ngBeginReparenting() }
+        defer { if preserve { glass.ngEndReparenting() } }
         glass.removeFromSuperview()
         if let anchor {
             parent.insertSubview(glass, aboveSubview: anchor)
@@ -356,7 +359,8 @@ private struct TabData: Equatable {
             glass.isUserInteractionEnabled = false
             return
         }
-        if !NGSystemTabIsQQHost(), glass.ngHostIsInteracting {
+        if (!NGSystemTabIsQQHost() || (glass.window != nil && NGSystemTabTransitionState(bar) == 0)),
+           glass.ngHostIsInteracting {
             if bar.layer.mask !== nativeMask || nativeMask.frame != bar.bounds {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -364,6 +368,7 @@ private struct TabData: Equatable {
                 if nativeMask.frame != bar.bounds { nativeMask.frame = bar.bounds }
                 CATransaction.commit()
             }
+            NGSystemTabSyncSecondaryMask(bar, true)
             idlePresentationFrames += 1
             if idlePresentationFrames >= 2 {
                 stopPresentationTracking()
@@ -445,7 +450,7 @@ private struct TabData: Equatable {
             CATransaction.commit()
             changed = true
         }
-        if hidden && glass.ngHostIsInteracting {
+        if hidden && !inTabActivation && glass.ngHostIsInteracting {
             glass.ngCancelInteractionIfNeeded()
         }
         if glass.isUserInteractionEnabled != interactive {
@@ -777,7 +782,7 @@ private struct TabData: Equatable {
         }
         NGSystemTabWatchBarLayer(bar, nativeMask)
         NGSystemTabSyncSecondaryMask(bar, true)
-        if hidden && glass.ngHostIsInteracting {
+        if hidden && !inTabActivation && glass.ngHostIsInteracting {
             glass.ngCancelInteractionIfNeeded()
         }
         if glass.isUserInteractionEnabled != interactive {
@@ -796,7 +801,7 @@ private struct TabData: Equatable {
     }
 
     func suspend() {
-        guard !NGSystemTabIsCapturing() else { return }
+        guard !NGSystemTabIsCapturing(), !inTabActivation else { return }
         timer?.invalidate()
         timer = nil
         stopPresentationTracking()
@@ -983,6 +988,28 @@ private struct TabData: Equatable {
             DispatchQueue.main.async(execute: work)
         }
         guard items[index].isEnabled, NGSystemTabControlEnabled(buttons[index]) else { return nil }
+        let protectHost = (NGSystemTabIsQQHost() || ngIsWeChatHost) && glass.window != nil
+        inTabActivation = true
+        if protectHost { glass.ngBeginReparenting() }
+        defer {
+            if protectHost {
+                ensureMountedAbove(bar)
+                if let resolved = resolvedHostParent(for: bar), resolved.qqPinned,
+                   let win = bar.window ?? resolved.parent.window {
+                    let target = qqPinnedFrame(in: resolved.parent, window: win)
+                    if !target.isEmpty && glass.frame != target {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        glass.ngHostFrame = target
+                        glass.frame = target
+                        lastSyncFrame = target
+                        CATransaction.commit()
+                    }
+                }
+                glass.ngEndReparenting()
+            }
+            inTabActivation = false
+        }
         guard NGActivateSystemTabControl(bar, buttons[index], index) else {
             NGSystemTabNote("native-action-rejected", bar)
             return nil

@@ -2352,6 +2352,7 @@ def patch_theseus_tabbar(s):
             glassView.pauseRendering()
             glassView.ngInvalidateBackdropStrip()
             setLensFill(0, rim: -1)
+            ngPendingDragActivationIndex = nil
             self.ngOnInteractionEnded?()''',
         'TheseusTabBar hideTheseus early-return cleanup',
     )
@@ -2427,7 +2428,8 @@ def patch_theseus_tabbar(s):
 
         let animator = lensMorphAnimator ?? LensMorphAnimator()
         lensMorphAnimator = animator
-        animator.morph(from: releaseFrame, to: pillFrame, spring: Self.lensShrinkSpring, onTick: { [weak self, weak glassView, weak animator] frame, progress in
+        let shrinkEpsilon: CGFloat = (ngUseHostPosition && ngPendingDragActivationIndex != nil) ? 0.025 : 0.002
+        animator.morph(from: releaseFrame, to: pillFrame, spring: Self.lensShrinkSpring, finishEpsilon: shrinkEpsilon, onTick: { [weak self, weak glassView, weak animator] frame, progress in
             guard let self = self, let glassView = glassView else { return }
             if self.ngUseHostPosition {
                 self.ngUpdateFixedLens(at: frame)
@@ -2461,9 +2463,62 @@ def patch_theseus_tabbar(s):
             }
             self.setLensFill(0, rim: -1)
             self.setLensRefraction(1)
+            self.ngFlushPendingDragActivation()
             self.ngOnInteractionEnded?()
         })''',
         'TheseusTabBar hideTheseus completion strip release',
+    )
+    s = replace_once(
+        s,
+        '''    @objc private func ngTapped(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, !isDragging, !slotFrames.isEmpty else { return }
+        selectItem(at: findClosestItemIndex(to: gesture.location(in: contentView)))
+    }''',
+        '''    @objc private func ngTapped(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, !isDragging, !slotFrames.isEmpty else { return }
+        ngPendingDragActivationIndex = nil
+        selectItem(at: findClosestItemIndex(to: gesture.location(in: contentView)))
+    }''',
+        'TheseusTabBar ngTapped clear pending deferred activation',
+    )
+    s = replace_once(
+        s,
+        '''        isDragging = true
+        ngFollowFrame = nil''',
+        '''        ngPendingDragActivationIndex = nil
+        isDragging = true
+        ngFollowFrame = nil''',
+        'TheseusTabBar beginInteraction clear pending deferred activation',
+    )
+    s = replace_once(
+        s,
+        '''        if items.indices.contains(landingIndex), items[landingIndex].ngEnabled {
+            if ngUseHostPosition {
+                if let confirmed = ngActivateNative?(landingIndex), items.indices.contains(confirmed) {
+                    if confirmed != selectedIndex { ngInvalidatePageFrames() }
+                    isCommittingDrag = true
+                    selectedIndex = confirmed
+                    isCommittingDrag = false
+                }
+            } else if landingIndex != selectedIndex {''',
+        '''        if items.indices.contains(landingIndex), items[landingIndex].ngEnabled {
+            if ngUseHostPosition {
+                if ngDeferDragActivation {
+                    if landingIndex != selectedIndex {
+                        ngPendingDragActivationIndex = landingIndex
+                        ngInvalidatePageFrames()
+                        isCommittingDrag = true
+                        selectedIndex = landingIndex
+                        isCommittingDrag = false
+                    }
+                } else if let confirmed = ngActivateNative?(landingIndex), items.indices.contains(confirmed) {
+                    if confirmed != selectedIndex { ngInvalidatePageFrames() }
+                    isCommittingDrag = true
+                    selectedIndex = confirmed
+                    isCommittingDrag = false
+                }
+            } else if landingIndex != selectedIndex {''',
+        'TheseusTabBar finishInteraction deferred activation for QQ and WeChat',
     )
     s = replace_once(
         s,
@@ -2535,6 +2590,7 @@ def patch_theseus_tabbar(s):
             glassView.ngInvalidateBackdropStrip()
         }
         setLensFill(0, rim: -1)
+        ngFlushPendingDragActivation()
         ngOnInteractionEnded?()''',
         'TheseusTabBar endDragImmediately strip release',
     )

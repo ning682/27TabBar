@@ -118,12 +118,14 @@ class TheseusTabBar: UIView {
     static let nativeUnselectedTint = UIColor.clear
     var ngHostIsInteracting = false
     var ngOnInteractionEnded: (() -> Void)?
-    var ngIsReparenting = false
+    var ngDeferDragActivation = false
+    private var ngReparentDepth = 0
+    var ngIsReparenting: Bool { ngReparentDepth > 0 }
     var reparentBegins = 0; var reparentEnds = 0
     var prepared = 0; var invalidations = 0
     init(frame: CGRect) { super.init(); self.frame = frame; bounds = CGRect(origin: .zero, size: frame.size) }
-    func ngBeginReparenting() { ngIsReparenting = true; reparentBegins += 1 }
-    func ngEndReparenting() { ngIsReparenting = false; reparentEnds += 1 }
+    func ngBeginReparenting() { ngReparentDepth += 1; reparentBegins += 1 }
+    func ngEndReparenting() { if ngReparentDepth > 0 { ngReparentDepth -= 1 }; reparentEnds += 1 }
     func ngApplyHostFrame(_ f: CGRect) { ngHostFrame = f; frame = f; bounds = CGRect(origin: .zero, size: f.size) }
     func ngPrepareReplacement() { prepared += 1 }
     func ngRefreshItems(_ newItems: [TheseusTabBarItem], changed: [Int]) { items = newItems }
