@@ -117,8 +117,13 @@ class TheseusTabBar: UIView {
     var selectedTintColor = UIColor.blue; var unselectedTintColor = UIColor.clear
     static let nativeUnselectedTint = UIColor.clear
     var ngHostIsInteracting = false
+    var ngOnInteractionEnded: (() -> Void)?
+    var ngIsReparenting = false
+    var reparentBegins = 0; var reparentEnds = 0
     var prepared = 0; var invalidations = 0
     init(frame: CGRect) { super.init(); self.frame = frame; bounds = CGRect(origin: .zero, size: frame.size) }
+    func ngBeginReparenting() { ngIsReparenting = true; reparentBegins += 1 }
+    func ngEndReparenting() { ngIsReparenting = false; reparentEnds += 1 }
     func ngApplyHostFrame(_ f: CGRect) { ngHostFrame = f; frame = f; bounds = CGRect(origin: .zero, size: f.size) }
     func ngPrepareReplacement() { prepared += 1 }
     func ngRefreshItems(_ newItems: [TheseusTabBarItem], changed: [Int]) { items = newItems }

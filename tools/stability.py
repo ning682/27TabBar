@@ -29,30 +29,20 @@ def drag_tab(s, rep):
                         self.selectionView.layer.transform = LensMorph.transform(mapping: self.pillRestFrame, onto: frame)
                     }''', '''                    if self.ngUseHostPosition {
                         self.ngFollowFrame = frame
+                        self.ngMoveFixedLensCenter(to: containerFrame)
+                    } else { morph.retarget(to: containerFrame) }
+                } else {
+                    if self.ngUseHostPosition {
+                        self.placeLens(at: containerFrame)
+                    } else {
                         CATransaction.begin()
                         CATransaction.setDisableActions(true)
-                        if let lens = self.theseusView {
-                            // Update this display state now; the grow tick
-                            // reads the same center rather than a spring lagging behind it.
-                            let current = lens.layer.frame
-                            var transform = lens.layer.transform
-                            transform.m41 += containerFrame.midX - current.midX
-                            transform.m42 += containerFrame.midY - current.midY
-                            lens.layer.transform = transform
-                        }
+                        self.placeLens(at: containerFrame)
                         if self.isPillFading, !self.selectionView.isHidden {
                             self.selectionView.layer.transform = LensMorph.transform(mapping: self.pillRestFrame, onto: frame)
                         }
                         CATransaction.commit()
-                    } else { morph.retarget(to: containerFrame) }
-                } else {
-                    CATransaction.begin()
-                    CATransaction.setDisableActions(true)
-                    self.placeLens(at: containerFrame)
-                    if self.isPillFading, !self.selectionView.isHidden {
-                        self.selectionView.layer.transform = LensMorph.transform(mapping: self.pillRestFrame, onto: frame)
-                    }
-                    CATransaction.commit()''')
+                    }''')
     s = rep(s, '        onFrameChanged?(currentFrame)\n    }\n\n    /// A lingering follow tick',
             '        onFrameChanged?(ngDragCenter.isTracking ? targetFrame : currentFrame)\n    }\n\n    /// A lingering follow tick')
     s = rep(s, '    private var captureTitleSource: (title: String, tint: UIColor, scale: CGFloat, size: CGSize)?',

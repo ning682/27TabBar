@@ -30,6 +30,7 @@ final class Glass {
     var frame = CGRect.zero, bounds = CGRect.zero
     var center = CGPoint.zero
     var shape = PillShape()
+    var ngLensFrame: CGRect?
     var isHidden = true, continuousUpdate = false
     var alpha: CGFloat = 1
     func pauseRendering() { continuousUpdate = false }
@@ -72,6 +73,7 @@ final class Harness {
     var flexReleaseScale: CGFloat = 1, flexSpread: CGFloat = 0
     var pillRestFrame = CGRect.zero
     var ngActivateNative: ((Int) -> Int?)?, onItemSelected: ((Int) -> Void)?
+    var ngOnInteractionEnded: (() -> Void)?
     let selectionView = Glass(), liftDriver = Driver(), bodyGainDriver = Driver()
     let pillFadeDriver = Driver(), flexSpreadDriver = Driver()
     var opens = 0, closes = 0, refreshes = 0, calls: [Int] = []
@@ -90,6 +92,8 @@ final class Harness {
     func convertToTheseusContainer(_ r: CGRect) -> CGRect { r }
     func convertFromTheseusContainer(_ r: CGRect) -> CGRect { r }
     func placeLens(at r: CGRect) { theseusView?.layer.frame = r }
+    func ngMoveFixedLensCenter(to r: CGRect) { theseusView?.layer.frame = r }
+    func ngVisibleLensFrame(_ g: Glass) -> CGRect? { g.layer.frame }
     func showTheseus() {
         opens += 1; theseusView?.isHidden = false
         selectionAnimator?.cancel() // same cancellation order as production show

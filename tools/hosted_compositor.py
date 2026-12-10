@@ -253,7 +253,7 @@ def tab(s, rep):
         contentView.bringSubviewToFront(container)''', '''        if isDragging || (ngUseHostPosition && isCollapsingLens) { endDragImmediately() }
         contentView.bringSubviewToFront(container)''')
     s = rep(s, 'showsSelectedIcon: isSelected && !isDragging,',
-            'showsSelectedIcon: isSelected && !(ngUseHostPosition && isDragging),')
+            'showsSelectedIcon: ngUseHostPosition ? isSelected : (isSelected && !isDragging),')
     s = rep(s, '        let restingTint = vibrantTint(selectedTintColor, over: selectionView.renderedCenterColor ?? selectionView.captureVeilColor)\n', '''        let hostedTint = ngUseHostPosition && !isDarkAppearance
             ? selectedTintColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
             : nil
@@ -287,6 +287,7 @@ def tab(s, rep):
         if window == nil {
             teardownTheseus()''', '''        super.didMoveToWindow()
         if ngUseHostPosition {
+            if ngIsReparenting { return }
             if window == nil { endDragImmediately() }
             else { ngApplyHostedAppearance(animated: false) }
             return
@@ -338,8 +339,4 @@ def tab(s, rep):
             updateSelectionViewFrame(animated: false)
         }
         updateItemColors()''')
-    s = rep(s, '            self.selectionView.layer.transform = LensMorph.transform(mapping: pillLocal, onto: localFrame)', '''            self.selectionView.layer.transform = LensMorph.transform(mapping: pillLocal, onto: localFrame)''')
-    s = rep(s, '\n                    if self.isPillFading, !self.selectionView.isHidden {',
-            '\n                    if self.isPillFading, !self.selectionView.isHidden {')
-    s = rep(s, '        fadePill(to: 0, spring: Self.pillFadeOutSpring)', '''        fadePill(to: 0, spring: Self.pillFadeOutSpring)''')
     return s

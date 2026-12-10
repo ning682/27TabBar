@@ -238,13 +238,14 @@ def patch_background_capture_draw(s):
         if backdropBlurRadius > 0,
            let stripRect = backdropStripRegion,
            stripRect.width > 0, stripRect.height > 0 {
-            let aligned = Self.alignedStripRect(stripRect, scale: effectiveScale)
+            let stripScale = min(effectiveScale, max(1.0, effectiveScale * 0.5))
+            let aligned = Self.alignedStripRect(stripRect, scale: stripScale)
             let dark = sourceView.traitCollection.userInterfaceStyle == .dark
             let strip: CachedBackdropStrip?
             if let existing = cachedStrip,
                existing.sourceView === sourceView,
                existing.region == aligned,
-               abs(existing.effectiveScale - effectiveScale) < 0.001,
+               abs(existing.effectiveScale - stripScale) < 0.001,
                abs(existing.blurRadius - backdropBlurRadius) < 0.01,
                existing.isDark == dark {
                 strip = existing
@@ -252,7 +253,7 @@ def patch_background_capture_draw(s):
                 let built = Self.buildBackdropStrip(
                     from: sourceView,
                     alignedRegion: aligned,
-                    effectiveScale: effectiveScale,
+                    effectiveScale: stripScale,
                     excludedViews: excludedViews,
                     limitCompensation: limitCompensation,
                     backdropBlurRadius: backdropBlurRadius,
@@ -264,18 +265,25 @@ def patch_background_capture_draw(s):
             }
             if let strip {
                 ctx.saveGState()
-                Self.blitBackdropStrip(
-                    strip,
-                    region: region,
-                    effectiveScale: effectiveScale,
-                    into: data,
-                    width: width,
-                    height: height,
-                    bytesPerRow: ctx.bytesPerRow
-                )
-                ctx.translateBy(x: 0, y: CGFloat(height))
-                ctx.scaleBy(x: effectiveScale, y: -effectiveScale)
-                ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+                if abs(strip.effectiveScale - effectiveScale) < 0.001 {
+                    Self.blitBackdropStrip(
+                        strip,
+                        region: region,
+                        effectiveScale: effectiveScale,
+                        into: data,
+                        width: width,
+                        height: height,
+                        bytesPerRow: ctx.bytesPerRow
+                    )
+                    ctx.translateBy(x: 0, y: CGFloat(height))
+                    ctx.scaleBy(x: effectiveScale, y: -effectiveScale)
+                    ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+                } else {
+                    ctx.translateBy(x: 0, y: CGFloat(height))
+                    ctx.scaleBy(x: effectiveScale, y: -effectiveScale)
+                    ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+                    Self.drawScaledBackdropStrip(strip, in: ctx, colorSpace: colorSpace)
+                }
                 if let backdropOverlay {
                     UIGraphicsPushContext(ctx)
                     backdropOverlay(ctx, sourceView)
@@ -597,6 +605,30 @@ def patch_background_capture_draw(s):
         )
     }
 
+    static func drawScaledBackdropStrip(_ strip: CachedBackdropStrip, in ctx: CGContext, colorSpace: CGColorSpace) {
+        let cfData = strip.pixels.withUnsafeBytes { Data($0) } as CFData
+        guard let provider = CGDataProvider(data: cfData),
+              let image = CGImage(
+                width: strip.width,
+                height: strip.height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: strip.bytesPerRow,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: true,
+                intent: .defaultIntent
+              ) else { return }
+        ctx.saveGState()
+        ctx.translateBy(x: strip.region.minX, y: strip.region.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(origin: .zero, size: strip.region.size))
+        ctx.restoreGState()
+    }
+
     static func blitBackdropStrip(
         _ strip: CachedBackdropStrip,
         region: CGRect,
@@ -796,12 +828,13 @@ def patch_view_layer_capture(s):
            let stripRect = backdropStripRegion,
            stripRect.width > 0, stripRect.height > 0,
            region.width > 0, region.height > 0 {
-            let aligned = BackgroundCaptureDraw.alignedStripRect(stripRect, scale: renderScaleForStrip)
+            let stripScale = min(renderScaleForStrip, max(1.0, renderScaleForStrip * 0.5))
+            let aligned = BackgroundCaptureDraw.alignedStripRect(stripRect, scale: stripScale)
             let dark = sourceView.traitCollection.userInterfaceStyle == .dark
             if let existing = cachedStrip,
                existing.sourceView === sourceView,
                existing.region == aligned,
-               abs(existing.effectiveScale - renderScaleForStrip) < 0.001,
+               abs(existing.effectiveScale - stripScale) < 0.001,
                abs(existing.blurRadius - backdropBlurRadius) < 0.01,
                existing.isDark == dark {
                 prebuiltStrip = existing
@@ -809,7 +842,7 @@ def patch_view_layer_capture(s):
                 let built = BackgroundCaptureDraw.buildBackdropStrip(
                     from: sourceView,
                     alignedRegion: aligned,
-                    effectiveScale: renderScaleForStrip,
+                    effectiveScale: stripScale,
                     excludedViews: excludedViews,
                     limitCompensation: limitCompensation,
                     backdropBlurRadius: backdropBlurRadius,
@@ -891,18 +924,25 @@ def patch_view_layer_capture(s):
         )''',
         '''        ctx.saveGState()
         if let prebuiltStrip {
-            BackgroundCaptureDraw.blitBackdropStrip(
-                prebuiltStrip,
-                region: region,
-                effectiveScale: renderScale,
-                into: baseAddress,
-                width: pixelWidth,
-                height: pixelHeight,
-                bytesPerRow: bytesPerRow
-            )
-            ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
-            ctx.scaleBy(x: renderScale, y: -renderScale)
-            ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+            if abs(prebuiltStrip.effectiveScale - renderScale) < 0.001 {
+                BackgroundCaptureDraw.blitBackdropStrip(
+                    prebuiltStrip,
+                    region: region,
+                    effectiveScale: renderScale,
+                    into: baseAddress,
+                    width: pixelWidth,
+                    height: pixelHeight,
+                    bytesPerRow: bytesPerRow
+                )
+                ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
+                ctx.scaleBy(x: renderScale, y: -renderScale)
+                ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+            } else {
+                ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
+                ctx.scaleBy(x: renderScale, y: -renderScale)
+                ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
+                BackgroundCaptureDraw.drawScaledBackdropStrip(prebuiltStrip, in: ctx, colorSpace: colorSpace)
+            }
         } else {
             ctx.clear(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
             if opaqueBackdrop || backdropBlurRadius > 0 {
@@ -995,7 +1035,8 @@ def patch_display_link_driver(s):
             }''',
         '''            if #available(iOS 15.0, *) {
                 let fps = Float(maxFPS)
-                displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: min(fps, 60), maximum: fps, preferred: fps)
+                let minFPS: Float = fps >= 120 ? 80 : min(fps, 60)
+                displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: minFPS, maximum: fps, preferred: fps)
             }''',
         'DisplayLinkDriver adaptive frame rate range',
     )
@@ -1045,6 +1086,17 @@ def patch_theseus_renderer(s):
         '    var ngBackdropOverlay: ((CGContext, UIView) -> Void)?\n'
         '    var ngBackdropStripRegion: (() -> CGRect?)?\n'
         '    var ngBackdropOverlaySignature: (() -> Int)?\n'
+        '    var ngItemLayerSignature: (() -> Int)?\n'
+        '    var ngLensFrame: CGRect? {\n'
+        '        didSet { if oldValue != ngLensFrame { setNeedsRender() } }\n'
+        '    }\n'
+        '    var ngLensBoxSize: CGSize?\n'
+        '    private var ngCachedFullKey: Int?\n'
+        '    private var ngCachedFullSource: MTLTexture?\n'
+        '    private var ngCachedFullBlurred: MTLTexture?\n'
+        '    private var ngCachedFullSurface: IOSurface?\n'
+        '    private var ngCachedItemKey: Int?\n'
+        '    private var ngCachedFullItem: MTLTexture?\n'
         '    private static let idleCacheGrace: TimeInterval = 3\n'
         '    private var idleCleanup: DispatchWorkItem?\n'
         '    private var idleCleanupGeneration: UInt64 = 0\n'
@@ -1120,7 +1172,27 @@ def patch_theseus_renderer(s):
         }
     }
 
+    private func ngResetFullCanvasCache() {
+        ngCachedFullKey = nil
+        ngCachedFullSource = nil
+        ngCachedFullBlurred = nil
+        if let surface = ngCachedFullSurface {
+            viewLayerCapture?.recycleSurface(surface)
+            ngCachedFullSurface = nil
+        }
+        ngCachedItemKey = nil
+        ngCachedFullItem = nil
+    }
+
+    func invalidateItemCache() {
+        ngCachedItemKey = nil
+        ngCachedFullItem = nil
+        lastHostedFrameSignature = nil
+        setNeedsRender()
+    }
+
     func invalidateBackdropStrip() {
+        ngResetFullCanvasCache()
         viewLayerCapture?.invalidateBackdropStrip()
         backgroundCaptureDraw?.invalidateBackdropStrip()
         lastHostedFrameSignature = nil
@@ -1197,6 +1269,7 @@ def patch_theseus_renderer(s):
     }
 
     private func purgeCachedResources() {
+        ngResetFullCanvasCache()
         texturePool.drain()
         viewLayerCapture?.invalidate()
         backgroundCaptureDraw?.invalidate()
@@ -1232,6 +1305,7 @@ def patch_theseus_renderer(s):
     }''',
         '''    func updateSourceView(_ view: UIView?) {
         guard sourceView !== view else { return }
+        ngResetFullCanvasCache()
         sourceView = view
         viewLayerCapture?.invalidate()
         backgroundCaptureDraw?.invalidate()
@@ -1274,6 +1348,19 @@ def patch_theseus_renderer(s):
         hasher.combine(q(stripRegion.size.height, 4))
         hasher.combine(q(metalLayer.drawableSize.width, 2))
         hasher.combine(q(metalLayer.drawableSize.height, 2))
+        if let lf = ngLensFrame {
+            hasher.combine(1)
+            hasher.combine(q(lf.origin.x, 10))
+            hasher.combine(q(lf.origin.y, 10))
+            hasher.combine(q(lf.size.width, 10))
+            hasher.combine(q(lf.size.height, 10))
+        } else {
+            hasher.combine(0)
+        }
+        if let lb = ngLensBoxSize {
+            hasher.combine(q(lb.width, 10))
+            hasher.combine(q(lb.height, 10))
+        }
         if let layer = hostView?.layer {
             let f = layer.frame
             hasher.combine(q(f.origin.x))
@@ -1295,6 +1382,7 @@ def patch_theseus_renderer(s):
         hasher.combine(q(config.theme.luminanceLift, 500))
         hasher.combine(hostView?.traitCollection.userInterfaceStyle == .dark)
         hasher.combine(ngBackdropOverlaySignature?() ?? 0)
+        hasher.combine(ngItemLayerSignature?() ?? 0)
         return hasher.finalize()
     }
 
@@ -1458,6 +1546,372 @@ def patch_theseus_renderer(s):
             sourceTexture = capture.texture''',
         'TheseusRenderer layerRendering call',
     )
+    s = replace_once(
+        s,
+        '''    private func performRender(to drawable: CAMetalDrawable, frameValue: UInt64) -> Bool {
+        guard let metalLayer = metalLayer,
+              let sourceView = sourceView else {
+            return false
+        }''',
+        '''    private func performFixedViewportRender(
+        to drawable: CAMetalDrawable,
+        frameValue: UInt64,
+        lensFrame: CGRect,
+        lensBox: CGSize
+    ) -> Bool {
+        guard let metalLayer = metalLayer,
+              let sourceView = sourceView,
+              let hostView = hostView else {
+            return false
+        }
+        let viewFrame = hostView.bounds
+        guard viewFrame.width > 0, viewFrame.height > 0 else { return false }
+        let drawableW = drawable.texture.width
+        let drawableH = drawable.texture.height
+        guard drawableW > 0, drawableH > 0 else { return false }
+
+        let padding = drawPadding
+        let fullPtW = viewFrame.width + 2 * padding.x
+        let fullPtH = viewFrame.height + 2 * padding.y
+        guard fullPtW > 0, fullPtH > 0 else { return false }
+
+        let captureRegion = calculateCaptureRegion(viewFrame: viewFrame, in: sourceView)
+        let renderScale = currentRefractionQuality.renderScale * ngCaptureScale
+        let pixelsPerPoint = metalLayer.contentsScale * renderScale
+        let tintAmount = TheseusConfiguration.GlassRim.frostAmount(spectrum: TheseusSettings.shared.tintSpectrum, style: TheseusSettings.shared.effectiveGlassStyle)
+        let glassRim = configuration.glassRim?.styled(TheseusSettings.shared.effectiveGlassStyle)
+        let detailSigma = glassRim.map { $0.detailSigma(tintAmount: tintAmount) * pixelsPerPoint }
+        let effectiveRadius = detailSigma.map { min(Int(($0 * 3).rounded(.up)), currentQuality.maxBlurRadius) }
+            ?? configuration.effectiveBlurRadius(for: currentQuality, pixelsPerPoint: pixelsPerPoint)
+        let effectiveSigma = Float(min(detailSigma ?? configuration.effectiveSigma * pixelsPerPoint, CGFloat(effectiveRadius) * 0.5))
+        let averagesInterior = configuration.refraction.interiorAverage > 0 && glassRim == nil
+
+        let isDark = hostView.traitCollection.userInterfaceStyle == .dark
+        var fullHasher = Hasher()
+        fullHasher.combine(Int((captureRegion.minX * 4).rounded()))
+        fullHasher.combine(Int((captureRegion.minY * 4).rounded()))
+        fullHasher.combine(Int((captureRegion.width * 4).rounded()))
+        fullHasher.combine(Int((captureRegion.height * 4).rounded()))
+        fullHasher.combine(drawableW)
+        fullHasher.combine(drawableH)
+        fullHasher.combine(isDark)
+        fullHasher.combine(ngBackdropOverlaySignature?() ?? 0)
+        fullHasher.combine(effectiveRadius)
+        fullHasher.combine(effectiveSigma.bitPattern)
+        fullHasher.combine(averagesInterior)
+        let fullKey = fullHasher.finalize()
+
+        var itemHasher = Hasher()
+        itemHasher.combine(Int((captureRegion.minX * 4).rounded()))
+        itemHasher.combine(Int((captureRegion.minY * 4).rounded()))
+        itemHasher.combine(Int((captureRegion.width * 4).rounded()))
+        itemHasher.combine(Int((captureRegion.height * 4).rounded()))
+        itemHasher.combine(drawableW)
+        itemHasher.combine(drawableH)
+        itemHasher.combine(isDark)
+        itemHasher.combine(ngItemLayerSignature?() ?? 0)
+        let itemKey = itemHasher.finalize()
+
+        let needSource = ngCachedFullKey != fullKey || ngCachedFullSource == nil || ngCachedFullBlurred == nil
+        let needItem = drawItemLayer != nil && (ngCachedItemKey != itemKey || ngCachedFullItem == nil)
+
+        var newSourceTexture: MTLTexture? = nil
+        var newItemTexture: MTLTexture? = nil
+        var newSurface: IOSurface? = nil
+
+        if needSource || needItem {
+            let excludedViews = ([hostView] + extraExcludedViews.allObjects).compactMap { $0 }
+            NGSystemTabCaptureBegin()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            willCapture?()
+            defer {
+                didCapture?()
+                CATransaction.commit()
+                NGSystemTabCaptureEnd()
+            }
+            if needSource {
+                switch configuration.captureMethod {
+                case .surfaceBased:
+                    guard let capture = getViewLayerCapture(),
+                          let captureResult = capture.captureTexture(
+                            from: sourceView,
+                            region: captureRegion,
+                            scale: renderScale,
+                            excludedViews: excludedViews,
+                            opaqueBackdrop: (hostView as? TheseusView)?.ngOpaqueBackdrop == true,
+                            limitCompensation: ngNonblockingRendering,
+                            backdropBlurRadius: ngBackdropBlurRadius,
+                            backdropOverlay: ngBackdropOverlay,
+                            backdropStripRegion: ngBackdropStripRegion?()
+                          ) else {
+                        return false
+                    }
+                    newSourceTexture = captureResult.texture
+                    newSurface = captureResult.surface
+                    lastBackdropColor = captureResult.meanColor
+
+                case .layerRendering:
+                    guard let captureDraw = getBackgroundCaptureDraw(),
+                          let capture = captureDraw.captureTexture(
+                            from: sourceView,
+                            region: captureRegion,
+                            scale: renderScale,
+                            excludedViews: excludedViews,
+                            opaqueBackdrop: (hostView as? TheseusView)?.ngOpaqueBackdrop == true,
+                            limitCompensation: ngNonblockingRendering,
+                            backdropBlurRadius: ngBackdropBlurRadius,
+                            backdropOverlay: ngBackdropOverlay,
+                            backdropStripRegion: ngBackdropStripRegion?()
+                          ) else {
+                        return false
+                    }
+                    newSourceTexture = capture.texture
+                    lastBackdropColor = capture.meanColor
+                }
+            }
+            if needItem, let draw = drawItemLayer {
+                newItemTexture = renderItemLayer(region: captureRegion, scale: renderScale, sourceView: sourceView, draw: draw)
+            }
+        }
+
+        guard let commandBuffer = context.commandQueue.makeCommandBuffer() else {
+            if let s = newSurface { viewLayerCapture?.recycleSurface(s) }
+            return false
+        }
+
+        var tempBlur1: MTLTexture? = nil
+        if needSource, let fullSource = newSourceTexture {
+            guard let weightsBuffer = blurKernelCalculator.weightsBuffer(
+                radius: effectiveRadius,
+                sigma: effectiveSigma
+            ) else {
+                if let s = newSurface { viewLayerCapture?.recycleSurface(s) }
+                return false
+            }
+            let fw = fullSource.width
+            let fh = fullSource.height
+            let blurDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: fw, height: fh, mipmapped: false)
+            blurDesc.usage = [.shaderRead, .renderTarget]
+            blurDesc.storageMode = .private
+            guard let fullBlurred = context.device.makeTexture(descriptor: blurDesc),
+                  let t1 = texturePool.checkout(width: fw, height: fh) else {
+                if let s = newSurface { viewLayerCapture?.recycleSurface(s) }
+                return false
+            }
+            tempBlur1 = t1
+            var blurUniforms = GaussianBlurParams(
+                texelSize: SIMD2<Float>(1.0 / Float(fw), 1.0 / Float(fh)),
+                blurRadius: Int32(effectiveRadius),
+                encodedAverage: glassRim == nil ? 0 : 1
+            )
+            encodeBlurPass(
+                commandBuffer: commandBuffer,
+                sourceTexture: fullSource,
+                destinationTexture: t1,
+                uniforms: &blurUniforms,
+                weightsBuffer: weightsBuffer,
+                isHorizontal: false
+            )
+            encodeBlurPass(
+                commandBuffer: commandBuffer,
+                sourceTexture: t1,
+                destinationTexture: fullBlurred,
+                uniforms: &blurUniforms,
+                weightsBuffer: weightsBuffer,
+                isHorizontal: true
+            )
+            if let oldSurface = ngCachedFullSurface {
+                viewLayerCapture?.recycleSurface(oldSurface)
+            }
+            ngCachedFullSurface = newSurface
+            ngCachedFullSource = fullSource
+            ngCachedFullBlurred = fullBlurred
+            ngCachedFullKey = fullKey
+        }
+        if needItem {
+            ngCachedFullItem = newItemTexture
+            ngCachedItemKey = itemKey
+        }
+
+        guard let fullSource = ngCachedFullSource,
+              let fullBlurred = ngCachedFullBlurred else {
+            if let t1 = tempBlur1 { texturePool.checkin(t1) }
+            return false
+        }
+        let fullItem = ngCachedFullItem
+
+        let pxPerPtX = CGFloat(drawableW) / fullPtW
+        let pxPerPtY = CGFloat(drawableH) / fullPtH
+        let maxSrcW = min(drawableW, min(fullSource.width, min(fullBlurred.width, fullItem?.width ?? drawableW)))
+        let maxSrcH = min(drawableH, min(fullSource.height, min(fullBlurred.height, fullItem?.height ?? drawableH)))
+        guard maxSrcW > 0, maxSrcH > 0 else {
+            if let t1 = tempBlur1 { texturePool.checkin(t1) }
+            return false
+        }
+
+        let vpBoxPtW = lensBox.width + 2 * padding.x
+        let vpBoxPtH = lensBox.height + 2 * padding.y
+        let vpW = max(1, min(maxSrcW, Int((vpBoxPtW * pxPerPtX).rounded())))
+        let vpH = max(1, min(maxSrcH, Int((vpBoxPtH * pxPerPtY).rounded())))
+        let rawVpX = Int(((lensFrame.midX - lensBox.width * 0.5) * pxPerPtX).rounded())
+        let rawVpY = Int(((lensFrame.midY - lensBox.height * 0.5) * pxPerPtY).rounded())
+        let vpX = max(0, min(maxSrcW - vpW, rawVpX))
+        let vpY = max(0, min(maxSrcH - vpH, rawVpY))
+
+        guard let sliceSource = texturePool.checkout(width: vpW, height: vpH) else {
+            if let t1 = tempBlur1 { texturePool.checkin(t1) }
+            return false
+        }
+        guard let sliceBlurred = texturePool.checkout(width: vpW, height: vpH, mipmapped: averagesInterior) else {
+            texturePool.checkin(sliceSource)
+            if let t1 = tempBlur1 { texturePool.checkin(t1) }
+            return false
+        }
+        var sliceItem: MTLTexture? = nil
+        if fullItem != nil {
+            guard let si = texturePool.checkout(width: vpW, height: vpH) else {
+                texturePool.checkin(sliceSource)
+                texturePool.checkin(sliceBlurred)
+                if let t1 = tempBlur1 { texturePool.checkin(t1) }
+                return false
+            }
+            sliceItem = si
+        }
+
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            texturePool.checkin(sliceSource)
+            texturePool.checkin(sliceBlurred)
+            if let si = sliceItem { texturePool.checkin(si) }
+            if let t1 = tempBlur1 { texturePool.checkin(t1) }
+            return false
+        }
+        let copyOrigin = MTLOrigin(x: vpX, y: vpY, z: 0)
+        let copySize = MTLSize(width: vpW, height: vpH, depth: 1)
+        let zeroOrigin = MTLOrigin(x: 0, y: 0, z: 0)
+        blit.copy(from: fullSource, sourceSlice: 0, sourceLevel: 0, sourceOrigin: copyOrigin, sourceSize: copySize,
+                  to: sliceSource, destinationSlice: 0, destinationLevel: 0, destinationOrigin: zeroOrigin)
+        blit.copy(from: fullBlurred, sourceSlice: 0, sourceLevel: 0, sourceOrigin: copyOrigin, sourceSize: copySize,
+                  to: sliceBlurred, destinationSlice: 0, destinationLevel: 0, destinationOrigin: zeroOrigin)
+        if let fullItem, let sliceItem {
+            blit.copy(from: fullItem, sourceSlice: 0, sourceLevel: 0, sourceOrigin: copyOrigin, sourceSize: copySize,
+                      to: sliceItem, destinationSlice: 0, destinationLevel: 0, destinationOrigin: zeroOrigin)
+        }
+        if averagesInterior, sliceBlurred.mipmapLevelCount > 1 {
+            let linearView = sliceBlurred.pixelFormat == .bgra8Unorm
+                ? sliceBlurred.makeTextureView(pixelFormat: .bgra8Unorm_srgb)
+                : nil
+            blit.generateMipmaps(for: linearView ?? sliceBlurred)
+        }
+        blit.endEncoding()
+
+        encodeRefractionCompositePass(
+            commandBuffer: commandBuffer,
+            blurredTexture: sliceBlurred,
+            originalSourceTexture: sliceSource,
+            itemTexture: sliceItem,
+            frostTextures: nil,
+            destinationTexture: drawable.texture,
+            viewSize: SIMD2<Float>(Float(vpW), Float(vpH)),
+            viewportRect: (vpX, vpY, vpW, vpH)
+        )
+
+        if !ngNonblockingRendering { commandBuffer.encodeSignalEvent(frameEvent, value: frameValue) }
+
+        let presentsWithTransaction = metalLayer.presentsWithTransaction
+        if !presentsWithTransaction {
+            commandBuffer.present(drawable)
+        }
+        if let onPresent = onPresent {
+            commandBuffer.addCompletedHandler { buffer in
+                guard buffer.status == .completed else { return }
+                DispatchQueue.main.async(execute: onPresent)
+            }
+        }
+
+        let pool = texturePool
+        let t1ToReturn = tempBlur1
+        let itemToReturn = sliceItem
+        let recycle = { [weak self] in
+            pool.checkin(sliceSource)
+            pool.checkin(sliceBlurred)
+            if let itemToReturn { pool.checkin(itemToReturn) }
+            if let t1ToReturn { pool.checkin(t1ToReturn) }
+            self?.lastCompletedFrame = frameValue
+        }
+        if ngNonblockingRendering {
+            commandBuffer.addCompletedHandler { _ in recycle() }
+        } else {
+            frameEvent.notify(context.eventListener, atValue: frameValue) { _, _ in recycle() }
+        }
+
+        commandBuffer.commit()
+        if presentsWithTransaction {
+            commandBuffer.waitUntilScheduled()
+            drawable.present()
+        }
+        return true
+    }
+
+    private func performRender(to drawable: CAMetalDrawable, frameValue: UInt64) -> Bool {
+        if let lensFrame = ngLensFrame, let lensBox = ngLensBoxSize,
+           !lensFrame.isEmpty, lensBox.width > 0, lensBox.height > 0 {
+            return performFixedViewportRender(to: drawable, frameValue: frameValue, lensFrame: lensFrame, lensBox: lensBox)
+        }
+        guard let metalLayer = metalLayer,
+              let sourceView = sourceView else {
+            return false
+        }''',
+        'TheseusRenderer fixed viewport fast path',
+    )
+    s = replace_once(
+        s,
+        '''    private func encodeRefractionCompositePass(
+        commandBuffer: MTLCommandBuffer,
+        blurredTexture: MTLTexture,
+        originalSourceTexture: MTLTexture,
+        itemTexture: MTLTexture?,
+        frostTextures: FrostTextures?,
+        destinationTexture: MTLTexture,
+        viewSize: SIMD2<Float>
+    ) {''',
+        '''    private func encodeRefractionCompositePass(
+        commandBuffer: MTLCommandBuffer,
+        blurredTexture: MTLTexture,
+        originalSourceTexture: MTLTexture,
+        itemTexture: MTLTexture?,
+        frostTextures: FrostTextures?,
+        destinationTexture: MTLTexture,
+        viewSize: SIMD2<Float>,
+        viewportRect: (x: Int, y: Int, width: Int, height: Int)? = nil
+    ) {''',
+        'TheseusRenderer encodeRefractionCompositePass viewport parameter',
+    )
+    s = replace_once(
+        s,
+        '''        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
+            return
+        }
+
+        let scale = metalLayer?.contentsScale ?? 1''',
+        '''        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
+            return
+        }
+        if let vp = viewportRect {
+            encoder.setViewport(MTLViewport(
+                originX: Double(vp.x),
+                originY: Double(vp.y),
+                width: Double(vp.width),
+                height: Double(vp.height),
+                znear: 0.0,
+                zfar: 1.0
+            ))
+            encoder.setScissorRect(MTLScissorRect(x: vp.x, y: vp.y, width: vp.width, height: vp.height))
+        }
+
+        let scale = metalLayer?.contentsScale ?? 1''',
+        'TheseusRenderer setViewport and setScissorRect',
+    )
     return s
 
 
@@ -1487,7 +1941,9 @@ def patch_theseus_view(s):
             metalLayer?.contentsScale = window.screen.scale
             startRenderingIfAllowed()
             renderer?.setNeedsRender()
-        } else {''',
+        } else {
+            renderer?.stopRendering()
+        }''',
         '''        if let window = window {
             metalLayer?.contentsScale = window.screen.scale
             if !isUsingFallback && !isRenderPausedByOwner {
@@ -1495,7 +1951,9 @@ def patch_theseus_view(s):
                 startRenderingIfAllowed()
             }
             renderer?.setNeedsRender()
-        } else {''',
+        } else if !ngIsReparenting {
+            renderer?.stopRendering()
+        }''',
         'TheseusView lazy didMoveToWindow',
     )
     s = replace_once(
@@ -1519,21 +1977,29 @@ def patch_theseus_view(s):
         s,
         '    var ngCaptureScale: CGFloat = 1 { didSet { renderer?.ngCaptureScale = ngCaptureScale } }\n',
         '    var ngCaptureScale: CGFloat = 1 { didSet { renderer?.ngCaptureScale = ngCaptureScale } }\n'
+        '    var ngIsReparenting = false\n'
+        '    var ngLensFrame: CGRect? { didSet { renderer?.ngLensFrame = ngLensFrame } }\n'
+        '    var ngLensBoxSize: CGSize? { didSet { renderer?.ngLensBoxSize = ngLensBoxSize } }\n'
         '    var ngBackdropBlurRadius: CGFloat = 0 { didSet { renderer?.ngBackdropBlurRadius = ngBackdropBlurRadius } }\n'
         '    var ngBackdropOverlay: ((CGContext, UIView) -> Void)? { didSet { renderer?.ngBackdropOverlay = ngBackdropOverlay } }\n'
         '    var ngBackdropStripRegion: (() -> CGRect?)? { didSet { renderer?.ngBackdropStripRegion = ngBackdropStripRegion } }\n'
         '    var ngBackdropOverlaySignature: (() -> Int)? { didSet { renderer?.ngBackdropOverlaySignature = ngBackdropOverlaySignature } }\n'
-        '    func ngInvalidateBackdropStrip() { renderer?.invalidateBackdropStrip() }\n',
+        '    var ngItemLayerSignature: (() -> Int)? { didSet { renderer?.ngItemLayerSignature = ngItemLayerSignature } }\n'
+        '    func ngInvalidateBackdropStrip() { renderer?.invalidateBackdropStrip() }\n'
+        '    func ngInvalidateItemCache() { renderer?.invalidateItemCache() }\n',
         'TheseusView properties',
     )
     s = replace_once(
         s,
         '        renderer?.ngCaptureScale = ngCaptureScale\n',
         '        renderer?.ngCaptureScale = ngCaptureScale\n'
+        '        renderer?.ngLensFrame = ngLensFrame\n'
+        '        renderer?.ngLensBoxSize = ngLensBoxSize\n'
         '        renderer?.ngBackdropBlurRadius = ngBackdropBlurRadius\n'
         '        renderer?.ngBackdropOverlay = ngBackdropOverlay\n'
         '        renderer?.ngBackdropStripRegion = ngBackdropStripRegion\n'
-        '        renderer?.ngBackdropOverlaySignature = ngBackdropOverlaySignature\n',
+        '        renderer?.ngBackdropOverlaySignature = ngBackdropOverlaySignature\n'
+        '        renderer?.ngItemLayerSignature = ngItemLayerSignature\n',
         'TheseusView setupRenderer',
     )
     return s
@@ -1614,9 +2080,9 @@ def patch_theseus_tabbar(s):
     )
     s = replace_once(
         s,
-        '''        glassView.ngCaptureScale = ngUseHostPosition ? 0.5 : 1
+        '''        glassView.ngCaptureScale = 1
         if let bar = ngExcludedBar { glassView.setCaptureExcludedViews([bar]) }''',
-        '''        glassView.ngCaptureScale = ngUseHostPosition ? 0.5 : 1
+        '''        glassView.ngCaptureScale = 1
         if ngUseHostPosition {
             glassView.ngBackdropBlurRadius = 16.0
             glassView.ngBackdropOverlay = { [weak self] context, sourceView in
@@ -1628,6 +2094,9 @@ def patch_theseus_tabbar(s):
             glassView.ngBackdropOverlaySignature = { [weak self] in
                 self?.ngHostedOverlaySignature() ?? 0
             }
+            glassView.ngItemLayerSignature = { [weak self] in
+                self?.ngHostedItemSignature() ?? 0
+            }
             glassView.setCaptureExcludedViews([self, ngExcludedBar].compactMap { $0 })
         } else if let bar = ngExcludedBar {
             glassView.setCaptureExcludedViews([bar])
@@ -1636,14 +2105,236 @@ def patch_theseus_tabbar(s):
     )
     s = replace_once(
         s,
+        '''    private func ngVisibleLensFrame(_ glass: TheseusView) -> CGRect? {
+        if let live = glass.layer.presentation(),''',
+        '''    private func ngFixedCanvasFrame() -> CGRect {
+        let raw = contentView.bounds.insetBy(dx: -28, dy: -16)
+        let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+        guard scale > 0 else { return raw }
+        let minX = floor(raw.minX * scale) / scale
+        let minY = floor(raw.minY * scale) / scale
+        let maxX = ceil(raw.maxX * scale) / scale
+        let maxY = ceil(raw.maxY * scale) / scale
+        return CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+    }
+
+    private func ngFixedLensBoxSize() -> CGSize {
+        let base = slotFrames.first.map { glassFrame(for: $0).size } ?? Self.lensSize
+        let outset = 2 * lensOutset
+        return CGSize(width: ceil(base.width + outset + 14), height: ceil(base.height + outset + 14))
+    }
+
+    private func ngUpdateFixedLens(at containerFrame: CGRect) {
+        guard let glassView = theseusView else { return }
+        let canvas = ngFixedCanvasFrame()
+        let box = ngFixedLensBoxSize()
+        if glassView.frame != canvas {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            glassView.layer.transform = CATransform3DIdentity
+            glassView.frame = canvas
+            glassView.layoutIfNeeded()
+            CATransaction.commit()
+        }
+        let local = containerFrame.offsetBy(dx: -canvas.minX, dy: -canvas.minY)
+        let clampedW = min(max(local.width, 1), box.width)
+        let clampedH = min(max(local.height, 1), box.height)
+        let insetX = max(0, (box.width - clampedW) * 0.5)
+        let insetY = max(0, (box.height - clampedH) * 0.5)
+        let radius = lensCornerRadius(forHeight: clampedH)
+        var shape = glassView.shape
+        if shape.widthInset != insetX || shape.heightInset != insetY || shape.cornerRadius != radius {
+            shape.widthInset = insetX
+            shape.heightInset = insetY
+            shape.cornerRadius = radius
+            glassView.shape = shape
+        }
+        glassView.ngLensBoxSize = box
+        glassView.ngLensFrame = local
+    }
+
+    private func ngMoveFixedLensCenter(to containerFrame: CGRect) {
+        guard let glassView = theseusView else { return }
+        let current = ngVisibleLensFrame(glassView) ?? containerFrame
+        let moved = CGRect(
+            x: containerFrame.midX - current.width * 0.5,
+            y: containerFrame.midY - current.height * 0.5,
+            width: current.width,
+            height: current.height
+        )
+        ngUpdateFixedLens(at: moved)
+        if isPillFading, !selectionView.isHidden, abs(containerFrame.midX - pillRestFrame.midX) > 6 {
+            pillFadeDriver.stop()
+            isPillFading = false
+            selectionView.alpha = 0
+            selectionView.isHidden = true
+        }
+    }
+
+    private func ngVisibleLensFrame(_ glass: TheseusView) -> CGRect? {
+        if ngUseHostPosition, let local = glass.ngLensFrame {
+            return local.offsetBy(dx: glass.frame.minX, dy: glass.frame.minY)
+        }
+        if let live = glass.layer.presentation(),''',
+        'TheseusTabBar fixed canvas helpers and ngVisibleLensFrame',
+    )
+    s = replace_once(
+        s,
         '''        if ngUseHostPosition { contentView.bringSubviewToFront(glassView) }
-        glassView.resumeRendering()''',
+        glassView.resumeRendering()
+        glassView.continuousUpdate = true
+        glassView.invalidateBackground()''',
         '''        if ngUseHostPosition {
             contentView.bringSubviewToFront(glassView)
             glassView.ngInvalidateBackdropStrip()
-        }
-        glassView.resumeRendering()''',
+        } else {
+            glassView.resumeRendering()
+            glassView.continuousUpdate = true
+            glassView.invalidateBackground()
+        }''',
         'TheseusTabBar showTheseus fresh strip capture',
+    )
+    s = replace_once(
+        s,
+        '''        let lifted = glassFrame(for: itemFrame).size.applying(CGAffineTransform(scaleX: Self.liftScale, y: Self.liftScale))
+        let hostFrame = CGRect(x: lensFrame.midX - lifted.width / 2, y: lensFrame.midY - lifted.height / 2, width: lifted.width, height: lifted.height)
+        glassView.frame = hostFrame
+        var lensShape = glassView.shape
+        lensShape.widthInset = -lensOutset
+        lensShape.heightInset = -lensOutset
+        lensShape.cornerRadius = lensCornerRadius(forHeight: hostFrame.height + 2 * lensOutset)
+        glassView.shape = lensShape
+        let morphBase = ngUseHostPosition
+            ? hostFrame.insetBy(dx: lensShape.widthInset, dy: lensShape.heightInset) : hostFrame
+        let growthTarget = ngUseHostPosition ? lensFrame.insetBy(dx: -lensOutset, dy: -lensOutset) : lensFrame
+        glassView.layer.transform = LensMorph.transform(mapping: morphBase, onto: startFrame)
+        glassView.alpha = 1
+        glassView.isHidden = false
+        let pillLocal = selectionFrame(for: itemFrame)
+        pillRestFrame = pillLocal
+        selectionView.layer.transform = CATransform3DIdentity
+        selectionView.bounds = CGRect(origin: .zero, size: pillLocal.size)
+        selectionView.center = CGPoint(x: pillLocal.midX, y: pillLocal.midY)
+        selectionView.shape.cornerRadius = (ngUseHostPosition ? min(pillLocal.width, pillLocal.height) : pillLocal.height) / 2
+        updatePillShade(size: pillLocal.size)
+        selectionView.isHidden = false
+        fadePill(to: 0, spring: Self.pillFadeOutSpring)
+        setLensItemProgress(startProgress)
+        if startProgress == 0, TheseusSettings.shared.areMorphAnimationsEnabled {
+            startLensStretch()
+        }
+        var lastFrame = startFrame
+
+        let animator = lensMorphAnimator ?? LensMorphAnimator()
+        lensMorphAnimator = animator
+        animator.morph(from: startFrame, to: growthTarget, spring: Self.lensGrowSpring, onTick: { [weak self, weak glassView] frame, progress in
+            guard let self = self, let glassView = glassView else { return }
+            var placed = frame
+            if let follow = self.ngFollowFrame {
+                let target = self.convertToTheseusContainer(follow)
+                placed = frame.offsetBy(dx: target.midX - frame.midX, dy: target.midY - frame.midY)
+            }
+            lastFrame = placed
+            glassView.layer.transform = self.stretched(LensMorph.transform(mapping: morphBase, onto: placed))
+            let localFrame = self.convertFromTheseusContainer(placed)
+            self.selectionView.layer.transform = LensMorph.transform(mapping: pillLocal, onto: localFrame)
+            self.updateHoveredItem(lensCenterX: localFrame.midX)
+            let grown = startProgress + (1 - startProgress) * progress
+            self.setLensItemProgress(grown)
+            self.setLensFill(0, rim: min(max(grown, 0), 1))
+            self.setLensRefraction(min(max(grown, 0), 1))
+        }, onComplete: { [weak self, weak glassView] in
+            guard let self = self, let glassView = glassView else { return }
+            self.ngFollowFrame = nil
+            glassView.layer.transform = self.stretched(CATransform3DIdentity)
+            // placeLens adds the rim outset itself; lastFrame already includes it.
+            let body = self.ngUseHostPosition ? lastFrame.insetBy(dx: self.lensOutset, dy: self.lensOutset) : lastFrame
+            self.placeLens(at: body)
+            self.setLensItemProgress(1)
+            self.setLensFill(0, rim: 1)
+            self.setLensRefraction(1)
+        })''',
+        '''        let growthTarget = ngUseHostPosition ? lensFrame.insetBy(dx: -lensOutset, dy: -lensOutset) : lensFrame
+        var morphBase = lensFrame
+        if ngUseHostPosition {
+            ngUpdateFixedLens(at: startFrame)
+            glassView.alpha = 1
+            glassView.isHidden = false
+            glassView.resumeRendering()
+            glassView.continuousUpdate = true
+            glassView.renderNow()
+        } else {
+            let lifted = glassFrame(for: itemFrame).size.applying(CGAffineTransform(scaleX: Self.liftScale, y: Self.liftScale))
+            let hostFrame = CGRect(x: lensFrame.midX - lifted.width / 2, y: lensFrame.midY - lifted.height / 2, width: lifted.width, height: lifted.height)
+            glassView.frame = hostFrame
+            var lensShape = glassView.shape
+            lensShape.widthInset = -lensOutset
+            lensShape.heightInset = -lensOutset
+            lensShape.cornerRadius = lensCornerRadius(forHeight: hostFrame.height + 2 * lensOutset)
+            glassView.shape = lensShape
+            morphBase = hostFrame
+            glassView.layer.transform = LensMorph.transform(mapping: morphBase, onto: startFrame)
+            glassView.alpha = 1
+            glassView.isHidden = false
+        }
+        let pillLocal = selectionFrame(for: itemFrame)
+        pillRestFrame = pillLocal
+        selectionView.layer.transform = CATransform3DIdentity
+        selectionView.bounds = CGRect(origin: .zero, size: pillLocal.size)
+        selectionView.center = CGPoint(x: pillLocal.midX, y: pillLocal.midY)
+        selectionView.shape.cornerRadius = (ngUseHostPosition ? min(pillLocal.width, pillLocal.height) : pillLocal.height) / 2
+        updatePillShade(size: pillLocal.size)
+        selectionView.isHidden = false
+        let hostedPillFadeOut = Spring(omega: 55, dampingRatio: 1, settle: 0.09)
+        fadePill(to: 0, spring: ngUseHostPosition ? hostedPillFadeOut : Self.pillFadeOutSpring)
+        setLensItemProgress(startProgress)
+        if startProgress == 0, TheseusSettings.shared.areMorphAnimationsEnabled {
+            startLensStretch()
+        }
+        var lastFrame = startFrame
+
+        let animator = lensMorphAnimator ?? LensMorphAnimator()
+        lensMorphAnimator = animator
+        animator.morph(from: startFrame, to: growthTarget, spring: Self.lensGrowSpring, onTick: { [weak self, weak glassView] frame, progress in
+            guard let self = self, let glassView = glassView else { return }
+            var placed = frame
+            if let follow = self.ngFollowFrame {
+                let target = self.convertToTheseusContainer(follow)
+                placed = frame.offsetBy(dx: target.midX - frame.midX, dy: target.midY - frame.midY)
+            }
+            lastFrame = placed
+            let localFrame = self.convertFromTheseusContainer(placed)
+            if self.ngUseHostPosition {
+                self.ngUpdateFixedLens(at: placed)
+                if self.isPillFading, !self.selectionView.isHidden, abs(localFrame.midX - pillLocal.midX) > 6 {
+                    self.pillFadeDriver.stop()
+                    self.isPillFading = false
+                    self.selectionView.alpha = 0
+                    self.selectionView.isHidden = true
+                }
+            } else {
+                glassView.layer.transform = self.stretched(LensMorph.transform(mapping: morphBase, onto: placed))
+                self.selectionView.layer.transform = LensMorph.transform(mapping: pillLocal, onto: localFrame)
+            }
+            self.updateHoveredItem(lensCenterX: localFrame.midX)
+            let grown = startProgress + (1 - startProgress) * progress
+            self.setLensItemProgress(grown)
+            self.setLensFill(0, rim: min(max(grown, 0), 1))
+            self.setLensRefraction(min(max(grown, 0), 1))
+        }, onComplete: { [weak self, weak glassView] in
+            guard let self = self, let glassView = glassView else { return }
+            self.ngFollowFrame = nil
+            if self.ngUseHostPosition {
+                self.ngUpdateFixedLens(at: lastFrame)
+            } else {
+                glassView.layer.transform = self.stretched(CATransform3DIdentity)
+                self.placeLens(at: lastFrame)
+            }
+            self.setLensItemProgress(1)
+            self.setLensFill(0, rim: 1)
+            self.setLensRefraction(1)
+        })''',
+        'TheseusTabBar showTheseus fixed canvas and no fat gray pill',
     )
     s = replace_once(
         s,
@@ -1654,12 +2345,99 @@ def patch_theseus_tabbar(s):
             setLensFill(0, rim: -1)''',
         '''        guard selectedIndex >= 0, selectedIndex < slotFrames.count else {
             isCollapsingLens = false
+            glassView.ngLensFrame = nil
             glassView.isHidden = true
+            glassView.alpha = 1
             glassView.continuousUpdate = false
             glassView.pauseRendering()
             glassView.ngInvalidateBackdropStrip()
-            setLensFill(0, rim: -1)''',
+            setLensFill(0, rim: -1)
+            self.ngOnInteractionEnded?()''',
         'TheseusTabBar hideTheseus early-return cleanup',
+    )
+    s = replace_once(
+        s,
+        '''        let size = glassView.bounds.size
+        let modelFrame = CGRect(x: glassView.center.x - size.width / 2, y: glassView.center.y - size.height / 2,
+                                width: size.width, height: size.height)
+        let releaseFrame: CGRect
+        let animationBase: CGRect
+        if let shown, let base = ngLensShapeFrame(glassView, frame: modelFrame, bounds: glassView.bounds) {
+            releaseFrame = shown
+            animationBase = base
+        } else {
+            glassView.layer.transform = CATransform3DIdentity
+            releaseFrame = glassView.frame.insetBy(dx: glassView.shape.widthInset, dy: glassView.shape.heightInset)
+            animationBase = releaseFrame
+            if glassView.shape.widthInset != 0 || glassView.shape.heightInset != 0 {
+                glassView.frame = releaseFrame
+                var shape = glassView.shape
+                shape.widthInset = 0
+                shape.heightInset = 0
+                shape.cornerRadius = lensCornerRadius(forHeight: releaseFrame.height)
+                glassView.shape = shape
+            }
+        }
+        guard !releaseFrame.isEmpty, !animationBase.isEmpty else { endDragImmediately(); return }
+
+        let animator = lensMorphAnimator ?? LensMorphAnimator()
+        lensMorphAnimator = animator
+        animator.morph(from: releaseFrame, to: pillFrame, spring: Self.lensShrinkSpring, onTick: { [weak self, weak glassView, weak animator] frame, progress in
+            guard let self = self, let glassView = glassView else { return }
+            glassView.layer.transform = LensMorph.transform(mapping: animationBase, onto: frame)
+            if self.ngUseHostPosition {
+                let pill = self.convertFromTheseusContainer(frame)
+                self.selectionView.bounds = CGRect(origin: .zero, size: pill.size)
+                self.selectionView.center = CGPoint(x: pill.midX, y: pill.midY)
+                self.selectionView.shape.cornerRadius = pill.height / 2
+                let capsuleShare = min(max(progress, 0), 1)
+                self.selectionView.alpha = capsuleShare
+                glassView.alpha = 1 - capsuleShare
+            }''',
+        '''        let releaseFrame: CGRect
+        let animationBase: CGRect
+        if ngUseHostPosition {
+            releaseFrame = shown ?? pillFrame
+            animationBase = releaseFrame
+            updateSelectionViewFrame(animated: false)
+            selectionView.alpha = 0
+            selectionView.isHidden = false
+        } else {
+            let size = glassView.bounds.size
+            let modelFrame = CGRect(x: glassView.center.x - size.width / 2, y: glassView.center.y - size.height / 2,
+                                    width: size.width, height: size.height)
+            if let shown, let base = ngLensShapeFrame(glassView, frame: modelFrame, bounds: glassView.bounds) {
+                releaseFrame = shown
+                animationBase = base
+            } else {
+                glassView.layer.transform = CATransform3DIdentity
+                releaseFrame = glassView.frame.insetBy(dx: glassView.shape.widthInset, dy: glassView.shape.heightInset)
+                animationBase = releaseFrame
+                if glassView.shape.widthInset != 0 || glassView.shape.heightInset != 0 {
+                    glassView.frame = releaseFrame
+                    var shape = glassView.shape
+                    shape.widthInset = 0
+                    shape.heightInset = 0
+                    shape.cornerRadius = lensCornerRadius(forHeight: releaseFrame.height)
+                    glassView.shape = shape
+                }
+            }
+        }
+        guard !releaseFrame.isEmpty, !animationBase.isEmpty else { endDragImmediately(); return }
+
+        let animator = lensMorphAnimator ?? LensMorphAnimator()
+        lensMorphAnimator = animator
+        animator.morph(from: releaseFrame, to: pillFrame, spring: Self.lensShrinkSpring, onTick: { [weak self, weak glassView, weak animator] frame, progress in
+            guard let self = self, let glassView = glassView else { return }
+            if self.ngUseHostPosition {
+                self.ngUpdateFixedLens(at: frame)
+                let capsuleShare = min(max((progress - 0.55) / 0.45, 0), 1)
+                self.selectionView.alpha = capsuleShare
+                glassView.alpha = 1 - capsuleShare
+            } else {
+                glassView.layer.transform = LensMorph.transform(mapping: animationBase, onto: frame)
+            }''',
+        'TheseusTabBar hideTheseus fixed canvas and clean late pill crossfade',
     )
     s = replace_once(
         s,
@@ -1669,16 +2447,35 @@ def patch_theseus_tabbar(s):
                 glassView.continuousUpdate = false
                 glassView.pauseRendering()
             }
-            self.setLensFill(0, rim: -1)''',
+            self.setLensFill(0, rim: -1)
+            self.setLensRefraction(1)
+        })''',
         '''            if let glassView = glassView {
+                glassView.ngLensFrame = nil
                 glassView.isHidden = true
+                glassView.alpha = 1
                 glassView.layer.transform = CATransform3DIdentity
                 glassView.continuousUpdate = false
                 glassView.pauseRendering()
                 glassView.ngInvalidateBackdropStrip()
             }
-            self.setLensFill(0, rim: -1)''',
+            self.setLensFill(0, rim: -1)
+            self.setLensRefraction(1)
+            self.ngOnInteractionEnded?()
+        })''',
         'TheseusTabBar hideTheseus completion strip release',
+    )
+    s = replace_once(
+        s,
+        '''    private func placeLens(at containerFrame: CGRect) {
+        guard let glassView = theseusView else { return }''',
+        '''    private func placeLens(at containerFrame: CGRect) {
+        guard let glassView = theseusView else { return }
+        if ngUseHostPosition {
+            ngUpdateFixedLens(at: containerFrame.insetBy(dx: -lensOutset, dy: -lensOutset))
+            return
+        }''',
+        'TheseusTabBar placeLens fixed canvas path',
     )
     s = replace_once(
         s,
@@ -1729,6 +2526,7 @@ def patch_theseus_tabbar(s):
         }
         setLensFill(0, rim: -1)''',
         '''        if let glassView = theseusView {
+            glassView.ngLensFrame = nil
             glassView.isHidden = true
             glassView.alpha = 1
             glassView.layer.transform = CATransform3DIdentity
@@ -1736,8 +2534,20 @@ def patch_theseus_tabbar(s):
             glassView.pauseRendering()
             glassView.ngInvalidateBackdropStrip()
         }
-        setLensFill(0, rim: -1)''',
+        setLensFill(0, rim: -1)
+        ngOnInteractionEnded?()''',
         'TheseusTabBar endDragImmediately strip release',
+    )
+    s = replace_once(
+        s,
+        '''        if let glassView = theseusView, !glassView.isHidden {
+            restingCenterX = convertFromTheseusContainer(glassView.layer.frame).midX
+        } else {''',
+        '''        if let glassView = theseusView, !glassView.isHidden {
+            let visible = (ngUseHostPosition ? ngVisibleLensFrame(glassView) : nil) ?? glassView.layer.frame
+            restingCenterX = convertFromTheseusContainer(visible).midX
+        } else {''',
+        'TheseusTabBar beginInteraction restingCenterX visible lens',
     )
     s = replace_once(
         s,
@@ -1775,7 +2585,7 @@ def patch_theseus_tabbar(s):
     private func ngHostedStripRegion() -> CGRect? {
         guard ngUseHostPosition, let sourceView = theseusSourceView,
               !backgroundView.frame.isEmpty else { return nil }
-        let expanded = backgroundView.frame.insetBy(dx: -44, dy: -36)
+        let expanded = backgroundView.frame.insetBy(dx: -54, dy: -44)
         let rect = contentView.convert(expanded, to: sourceView)
         guard rect.origin.x.isFinite, rect.origin.y.isFinite,
               rect.width.isFinite, rect.height.isFinite,
@@ -1794,24 +2604,29 @@ def patch_theseus_tabbar(s):
         hasher.combine(UIAccessibility.isReduceTransparencyEnabled)
         hasher.combine(barShadowLayer.isHidden)
         hasher.combine(q(CGFloat(barShadowLayer.opacity), 100))
-        hasher.combine(selectedIndex)
-        hasher.combine(hoveredIndex)
-        hasher.combine(tintedSelection)
         hasher.combine(items.count)
-        hasher.combine(selectionView.isHidden)
-        if !selectionView.isHidden {
-            hasher.combine(q(selectionView.alpha, 100))
-            let sf = selectionView.layer.frame
-            hasher.combine(q(sf.origin.x, 10))
-            hasher.combine(q(sf.origin.y, 10))
-            hasher.combine(q(sf.size.width, 10))
-            hasher.combine(q(sf.size.height, 10))
+        return hasher.finalize()
+    }
+
+    private func ngHostedItemSignature() -> Int {
+        var hasher = Hasher()
+        hasher.combine(items.count)
+        hasher.combine(systemIsDark)
+        hasher.combine(ObjectIdentifier(selectedTintColor))
+        hasher.combine(tintedSelection)
+        for item in items {
+            hasher.combine(item.title)
+            hasher.combine(item.ngBadge)
+            hasher.combine(item.ngEnabled)
+            hasher.combine(item.icon.map(ObjectIdentifier.init))
+            hasher.combine(item.selectedIcon.map(ObjectIdentifier.init))
         }
         return hasher.finalize()
     }
 
     /// Step 2 of hosted lens capture: draws the crisp opaque-matched bar platter,
-    /// sharp rim shade/glow, shadow and fading selection pill onto the blurred page.
+    /// sharp rim shade/glow and shadow onto the blurred page (excluding selectionView
+    /// so the lens never double-refracts the static gray capsule).
     private func ngDrawHostedLensBackdrop(in context: CGContext, from sourceView: UIView) {
         guard ngUseHostPosition, !backgroundView.isHidden, backgroundView.alpha > 0.01 else { return }
         let clipRect = context.boundingBoxOfClipPath
@@ -1878,16 +2693,6 @@ def patch_theseus_tabbar(s):
             }
         }
         context.restoreGState()
-
-        if !selectionView.isHidden, selectionView.alpha > 0.005 {
-            let selToSource = Self.affineTransform(from: selectionView, to: sourceView)
-            if !selectionView.bounds.isEmpty, selectionView.bounds.applying(selToSource).intersects(clipRect) {
-                context.saveGState()
-                context.concatenate(selToSource)
-                selectionView.layer.render(in: context)
-                context.restoreGState()
-            }
-        }
     }''',
         'TheseusTabBar ngDrawHostedLensBackdrop',
     )
@@ -1907,9 +2712,9 @@ def patch_texture_cache(s):
     private var totalPooledCount = 0
     private var totalPooledBytes = 0
     private let lock = NSLock()
-    private let maxPooledPerDimension = 5
-    private let maxTotalCount = 24
-    private let maxTotalBytes = 8 * 1024 * 1024
+    private let maxPooledPerDimension = 8
+    private let maxTotalCount = 28
+    private let maxTotalBytes = 12 * 1024 * 1024
 
     private static func estimatedBytes(width: Int, height: Int, mipmapped: Bool) -> Int {
         let base = max(width, 1) * max(height, 1) * 4

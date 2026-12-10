@@ -51,6 +51,23 @@ def tabbar(s):
     }
 
     var ngHostIsInteracting: Bool { isDragging || isCollapsingLens }
+    var ngOnInteractionEnded: (() -> Void)?
+    private var ngIsReparenting = false
+
+    func ngBeginReparenting() {
+        ngIsReparenting = true
+        theseusView?.ngIsReparenting = true
+    }
+
+    func ngEndReparenting() {
+        ngIsReparenting = false
+        theseusView?.ngIsReparenting = false
+        if window == nil {
+            teardownTheseus()
+        } else if isDragging || isCollapsingLens {
+            theseusView?.resumeRendering()
+        }
+    }
 
     private var ngRefreshingItems = false
 
@@ -134,12 +151,11 @@ def tabbar(s):
         config.edgeEffects.rimGlow = 0.25
         config.edgeEffects.glareIntensity = 0.12
 ''')
-    s = replace(s, '        material.apply(to: &config, isDark: isDarkAppearance, activity: activity)\n', '''        material.apply(to: &config, isDark: isDarkAppearance, activity: activity)
-        if ngUseHostPosition { config.refraction.interiorSharpness = min(config.refraction.interiorSharpness, 0.82) }
-''')
+    s = replace(s, '        material.apply(to: &config, isDark: isDarkAppearance, activity: activity)\n',
+                '        material.apply(to: &config, isDark: isDarkAppearance, activity: activity)\n')
     s = replace(s, '        glassView.sourceView = sourceView\n        glassView.isHidden', '''        glassView.sourceView = sourceView
         glassView.ngNonblockingRendering = ngUseHostPosition
-        glassView.ngCaptureScale = ngUseHostPosition ? 0.5 : 1
+        glassView.ngCaptureScale = 1
         if let bar = ngExcludedBar { glassView.setCaptureExcludedViews([bar]) }
         glassView.isHidden''')
     s = replace(s, '        case .ended, .cancelled, .failed:\n            finishInteraction(rawX: gesture.location(in: self).x)', '''        case .ended:
@@ -218,6 +234,46 @@ def tabbar(s):
 ''')
     s = replace(s, '        return image.withRenderingMode(.alwaysTemplate)\n', '        return image.renderingMode == .alwaysOriginal ? image : image.withRenderingMode(.alwaysTemplate)\n')
     s = replace(s, '        let bitmap = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in\n', '        if image.renderingMode == .alwaysOriginal { return image }\n        let bitmap = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in\n')
+    # Protect same-window reparenting (e.g. QQ tab switch) from resetting sourceView.
+    s = replace(s, '''    public override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        theseusView?.sourceView = theseusSourceView
+    }''', '''    public override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        if !ngIsReparenting {
+            theseusView?.sourceView = theseusSourceView
+        }
+    }''')
+    # Skip redundant 120Hz lensActivityLink when motionGain is 0 (default material).
+    s = replace(s, '    private func startLensActivity() {\n',
+                '    private func startLensActivity() {\n        if ngUseHostPosition && lensMaterial.motionGain <= 0 { return }\n')
+    # Avoid press-time semibold<->medium font weight jump on hosted tabs.
+    s = replace(s, '    private var item: TheseusTabBarItem?\n',
+                '    private var item: TheseusTabBarItem?\n    var ngHostedNoWeightJump = false {\n        didSet {\n            if ngHostedNoWeightJump {\n                captureLabel.font = TabItemView.titleFont\n                titleLabel.font = TabItemView.titleFont\n            }\n        }\n    }\n')
+    s = replace(s, '            self.titleLabel.font = showsSelectedIcon ? TabItemView.selectedTitleFont : TabItemView.titleFont',
+                '            self.titleLabel.font = (showsSelectedIcon && !self.ngHostedNoWeightJump) ? TabItemView.selectedTitleFont : TabItemView.titleFont')
+    s = replace(s, '        titleLabel.font = isSelected ? TabItemView.selectedTitleFont : TabItemView.titleFont',
+                '        titleLabel.font = (isSelected && !ngHostedNoWeightJump) ? TabItemView.selectedTitleFont : TabItemView.titleFont')
+    s = replace(s, '            let itemView = TabItemView()\n',
+                '            let itemView = TabItemView()\n            itemView.ngHostedNoWeightJump = ngUseHostPosition\n')
+    # Clamp LensMorphAnimator per-tick dt so a heavy WeChat/QQ tab switch never skips or stalls the shrink spring.
+    s = replace(s, '''    private var startTime: CFTimeInterval = 0''',
+                '''    private var startTime: CFTimeInterval = 0
+    private var lastTickTime: CFTimeInterval = 0
+    private var elapsedTime: TimeInterval = 0''')
+    s = replace(s, '''        startTime = CACurrentMediaTime()
+        isRunning = true''',
+                '''        let now = CACurrentMediaTime()
+        startTime = now
+        lastTickTime = now
+        elapsedTime = 0
+        isRunning = true''')
+    s = replace(s, '''        let elapsed = CACurrentMediaTime() - startTime''',
+                '''        let now = CACurrentMediaTime()
+        let dt = min(max(now - lastTickTime, 0), 1.0 / 30.0)
+        lastTickTime = now
+        elapsedTime += dt
+        let elapsed = elapsedTime''')
     return s
 
 

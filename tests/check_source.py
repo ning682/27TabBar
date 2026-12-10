@@ -20,7 +20,7 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.5'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.6'
     for file in [*ROOT.glob('tools/*.py'), *ROOT.glob('tests/*.py')]:
         ast.parse(file.read_text(), filename=str(file))
     host_src = (ROOT/'Sources/Host.m').read_text()
@@ -122,6 +122,8 @@ def check():
         assert 'window?.rootViewController?.view' in tab
         assert 'let sourceView = theseusSourceView' in setup and 'glassView.sourceView = sourceView' in setup
         assert 'glassView.ngNonblockingRendering = ngUseHostPosition' in setup
+        assert 'glassView.ngCaptureScale = 1' in setup
+        assert 'interiorSharpness = min(config.refraction.interiorSharpness, 0.82)' not in tab
         assert 'config.edgeEffects.rimGlow = 0.25' in setup
         assert 'config.edgeEffects.glareIntensity = 0.12' in setup
         assert 'glassView.setCaptureExcludedViews([self, ngExcludedBar].compactMap { $0 })' in setup
@@ -130,25 +132,31 @@ def check():
         assert 'contentView.bringSubviewToFront(glassView)' in setup
         for phase in (setup, grow):
             assert 'contentView.insertSubview(glassView, aboveSubview: selectionView)' in phase
-        assert 'self.selectionView.center = CGPoint(x: pill.midX, y: pill.midY)' in tab
+        assert 'self.selectionView.center = CGPoint(x: pill.midX, y: pill.midY)' not in shrink
         assert 'glassView.resumeRendering()' in grow and 'animator.morph(from: startFrame, to: growthTarget' in grow
-        assert 'self.selectionView.layer.transform = LensMorph.transform(mapping: pillLocal, onto: localFrame)' in grow
+        assert 'self.ngUpdateFixedLens(at: placed)' in grow
+        assert 'self.ngUpdateFixedLens(at: frame)' in shrink
+        assert 'let capsuleShare = min(max((progress - 0.55) / 0.45, 0), 1)' in shrink
+        assert 'self.selectionView.alpha = capsuleShare' in shrink
+        assert 'glassView.alpha = 1 - capsuleShare' in shrink
+        assert 'selectionView.layer.render(in: context)' not in tab
+        assert 'ngFixedCanvasFrame()' in tab and 'ngFixedLensBoxSize()' in tab
+        assert 'ngBeginReparenting()' in tab and 'ngEndReparenting()' in tab and 'if ngIsReparenting { return }' in tab
+        assert 'ngHostedNoWeightJump' in tab
+        assert 'showsSelectedIcon: ngUseHostPosition ? isSelected : (isSelected && !isDragging)' in tab
+        assert 'performFixedViewportRender(' in renderer
+        assert 'encoder.setViewport(MTLViewport(' in renderer and 'encoder.setScissorRect(MTLScissorRect(' in renderer
+        assert 'ngCachedFullSource' in renderer and 'ngCachedFullBlurred' in renderer and 'ngCachedFullItem' in renderer
+        assert 'else if !ngIsReparenting {\n            renderer?.stopRendering()' in surface
         assert shrink.index('let shown =') < shrink.index('stopLensStretch()')
-        assert 'releaseFrame = shown' in shrink and 'animationBase = base' in shrink
-        assert 'LensMorph.transform(mapping: animationBase, onto: frame)' in shrink
         assert 'glassView.setCaptureExcludedViews([self, ngExcludedBar].compactMap { $0 })' in setup
         assert 'ngUseHostPosition ? contentView : theseusSourceView?.superview' in tab
         assert 'else if let bar = ngExcludedBar { theseusView?.setCaptureExcludedViews([bar]) }' in tab
         assert 'ngEnableSolidSelection()' in tab and 'UIColor(white: tone, alpha: 1)' in surface
         assert 'sourceView = nil' in surface and 'renderer = nil' in surface
         assert 'ngCapsuleBackdrop' not in setup and 'solidBackdrop' not in renderer and 'ngCapsuleBackdrop' not in surface
-        assert 'let pill = self.convertFromTheseusContainer(frame)' in shrink
-        assert 'let capsuleShare = min(max(progress, 0), 1)' in shrink
-        assert 'self.selectionView.alpha = capsuleShare' in shrink
-        assert 'glassView.alpha = 1 - capsuleShare' in shrink
         assert 'selectionView.alpha = 0' in tab and 'selectionView.isHidden = true' in tab
         assert 'self.selectionView.isHidden = false' in shrink
-        assert 'showsSelectedIcon: isSelected && !(ngUseHostPosition && isDragging)' in tab
         assert 'let hostedTint = ngUseHostPosition && !isDarkAppearance' in tab
         assert 'hostedTint ?? vibrantTint(selectedTintColor, over: selectionView.renderedCenterColor ?? selectionView.captureVeilColor)' in tab
         tint_init = section(tab, '    private func applyItemTints(', '    /// Hides the items')
@@ -162,12 +170,11 @@ def check():
         assert 'floor(inWindow.minX * scale)' in edges and 'ceil(inWindow.maxY * scale)' in edges
         assert edges.count('antialias: ngUseHostPosition') == 2
         assert 'ngRimCoverage(distance, normalX: normalX, normalY: normalY)' in tab
-        assert 'progress - 0.72' not in shrink
         assert 'glassView.pauseRendering()' in shrink
         begin = section(tab, '    private func beginInteraction(', '    /// `time` is the touch')
         assert begin.index('showTheseus()') < begin.index('selectionAnimator?.rest(') < begin.index('followFinger(at:')
         assert 'items[pressed].ngEnabled' in begin
-        assert 'direct: ngUseHostPosition' in tab and 'transform.m41 += containerFrame.midX - current.midX' in begin
+        assert 'direct: ngUseHostPosition' in tab and 'self.ngMoveFixedLensCenter(to: containerFrame)' in begin
         for dead in ('ngBeginHostedDrag', 'ngFinishHostedDrag', 'ngSyncDragPill', 'ngRenderHostedLens', 'ngHostedDragLens'):
             assert not any(dead in src for src in (tab, renderer, surface)), dead
         render = section(renderer, '    private func performRender(', '    /// A glass with a lens chain')
@@ -176,7 +183,7 @@ def check():
         assert 'metalLayer?.presentsWithTransaction = continuousUpdate && !ngNonblockingRendering' in renderer
         assert 'ngDrawableQueue.async' in renderer and 'self.ngDrawableEpoch == epoch' in renderer
         assert 'ngNonblockingRendering ? ngTakeDrawable(metalLayer) : metalLayer.nextDrawable()' in renderer
-        assert renderer.count('limitCompensation: ngNonblockingRendering') == 2
+        assert renderer.count('limitCompensation: ngNonblockingRendering') == 4
         assert 'commandBuffer.addCompletedHandler { _ in recycle() }' in renderer
         assert surface.count('self.ngBackdropEpoch == epoch') == 2
         ordinary = section(tab, '    private func ngInvalidatePageFrames()', '    private var ngRefreshingItems')

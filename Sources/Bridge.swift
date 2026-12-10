@@ -100,6 +100,7 @@ private struct TabData: Equatable {
     private var idlePresentationFrames = 0
     private var transitionTrackUntil: TimeInterval = 0
     private var isBackgrounded = false
+    private var pendingDeferredUpdate = false
     private var lastPeriodicBounds: CGRect = .null
     private var lastPeriodicFrame: CGRect = .null
     private var lastPeriodicTransform: CGAffineTransform = .identity
@@ -120,6 +121,31 @@ private struct TabData: Equatable {
         glass.barHeight = 63
         glass.ngUseHostPosition = true
         glass.ngActivateNative = { [weak self] index in self?.activate(index) }
+        glass.ngOnInteractionEnded = { [weak self] in
+            guard let self, self.pendingDeferredUpdate else { return }
+            self.pendingDeferredUpdate = false
+            guard self.canUpdate(), let bar = self.native else { return }
+            DispatchQueue.main.async { [weak self, weak bar] in
+                guard let self, let bar, self.canUpdate(), !self.glass.ngHostIsInteracting else { return }
+                SystemTabsBridge.update(bar)
+            }
+        }
+    }
+
+    func markDeferredUpdate() {
+        pendingDeferredUpdate = true
+    }
+
+    func reparentGlass(to parent: UIView, above anchor: UIView?) {
+        let sameWindow = glass.window != nil && glass.window === parent.window
+        if sameWindow { glass.ngBeginReparenting() }
+        defer { if sameWindow { glass.ngEndReparenting() } }
+        glass.removeFromSuperview()
+        if let anchor {
+            parent.insertSubview(glass, aboveSubview: anchor)
+        } else {
+            parent.addSubview(glass)
+        }
     }
 
     deinit {
@@ -224,12 +250,7 @@ private struct TabData: Equatable {
         let secondaryInParent = secondary?.superview === parent ? secondary : nil
         let barInParent = bar.superview === parent
         if glass.superview !== parent {
-            glass.removeFromSuperview()
-            if let anchor = secondaryInParent ?? (barInParent ? bar : nil) {
-                parent.insertSubview(glass, aboveSubview: anchor)
-            } else {
-                parent.addSubview(glass)
-            }
+            reparentGlass(to: parent, above: secondaryInParent ?? (barInParent ? bar : nil))
             return true
         }
         if parent.subviews.last === glass { return false }
@@ -291,7 +312,7 @@ private struct TabData: Equatable {
         ticker.state = self
         let link = CADisplayLink(target: ticker, selector: Selector("step"))
         if #available(iOS 15.0, *) {
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         } else {
             link.preferredFramesPerSecond = 60
         }
@@ -1116,6 +1137,7 @@ private struct TabData: Equatable {
         _ = lifecycle
         let previous = states.object(forKey: bar)
         if previous?.glass.ngHostIsInteracting == true {
+            previous?.markDeferredUpdate()
             previous?.preserveReplacement(bar)
             return
         }
@@ -1123,12 +1145,7 @@ private struct TabData: Equatable {
         let qqPreferred = NGSystemTabIsQQHost() ? NGSystemTabPreferredHostView(bar) : nil
         let hostParent = qqPreferred ?? parent
         if let previous, previous.isPresented, previous.glass.superview !== hostParent {
-            previous.glass.removeFromSuperview()
-            if bar.superview === hostParent {
-                hostParent.insertSubview(previous.glass, aboveSubview: bar)
-            } else {
-                hostParent.addSubview(previous.glass)
-            }
+            previous.reparentGlass(to: hostParent, above: bar.superview === hostParent ? bar : nil)
         }
         previous?.preserveReplacement(bar)
         // Native selection can synchronously trigger layout. Reassert the mask,
