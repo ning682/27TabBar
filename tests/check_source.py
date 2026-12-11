@@ -20,7 +20,7 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.7'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.8'
     for file in [*ROOT.glob('tools/*.py'), *ROOT.glob('tests/*.py')]:
         ast.parse(file.read_text(), filename=str(file))
     host_src = (ROOT/'Sources/Host.m').read_text()
@@ -31,14 +31,37 @@ def check():
                      'NGSystemTabEffectiveStyle', 'NGSystemTabSyncSecondaryMask',
                      'NGInstallQQHooks', 'ngMakeLiveSnapshotView', 'NGWakeBarForHost',
                      'wakeTransition:', 'NGQQNavWillShow', 'NGQQNavDidShow', 'NGFrame',
-                     'NGQQTBCSetSelectedIndex', 'NGQQTBCSetSelectedVC'):
+                     'NGQQTBCSetSelectedIndex', 'NGQQTBCSetSelectedVC',
+                     'NGQQSkinMaskLayer', 'NGQQMaskSecondarySkin',
+                     'NGQQSuppressTransitionBars', 'NGQQRestoreMaskedTransViews',
+                     'NGSystemTabItemIsSearch', 'NGSystemTabCreateSearchButton',
+                     'NGSystemTabConfigureSearchButton', 'NGSystemTabTeardownSearchButton',
+                     'NGSystemTabSearchButton', 'NG27TBInstallHostHooks'):
         assert qq_token in host_src, qq_token
     bridge = (ROOT/'Sources/Bridge.swift').read_text()
     assert '@objc(wakeTransition:duration:)' in bridge
     assert 'NGSystemTabPreferredHostView' in bridge
     assert 'NGSystemTabTransitionState' in bridge
-    assert 'win.safeAreaInsets.bottom + 5 - 63' in bridge
-    assert 'width: box.width - 28, height: 63' in bridge
+    assert 'NGTabBarAdaptiveLayout' in bridge
+    assert 'max(308, (barWidth * 0.80).rounded())' in bridge
+    assert 'searchOverlayViewForBar:' in bridge and 'searchOverlayForHitTest:' in bridge
+    assert 'NG27TBIsEnabled()' in bridge and 'NG27TBStandaloneSearchEnabled()' in bridge and 'NG27TBAdaptiveWidthEnabled()' in bridge
+    # Pure system native PreferenceLoader settings checks (zero custom drawing).
+    root_plist = plistlib.loads((ROOT/'Prefs/Resources/Root.plist').read_bytes())
+    assert root_plist.get('title') == '27TabBar'
+    spec_items = root_plist['items']
+    assert [i['cell'] for i in spec_items] == ['PSGroupCell', 'PSSwitchCell', 'PSSwitchCell', 'PSSwitchCell']
+    assert [(i['key'], i['default']) for i in spec_items[1:]] == [
+        ('TabBarEnabled', True),
+        ('TabBarStandaloneSearchEnabled', False),
+        ('TabBarAdaptiveWidthEnabled', False),
+    ]
+    prefs_src = (ROOT/'Prefs/NG27TabBarPrefsController.m').read_text()
+    assert ': PSListController' in prefs_src and 'valueForKey:@"_specifiers"' in prefs_src
+    assert 'drawRect:' not in prefs_src and 'PSTableCell' not in prefs_src
+    entry_plist = plistlib.loads((ROOT/'Prefs/entry.plist').read_bytes())['entry']
+    assert entry_plist['bundle'] == '27TabBarPrefs' and entry_plist['detail'] == 'NG27TabBarPrefsController'
+    assert 'icon' not in entry_plist
     shader = ROOT/'Vendor/Theseus/Sources/Theseus/Shaders/TheseusShaders.metal'
     original = shader.read_bytes()
     expected_shader = json.loads((ROOT/'Vendor/manifest.json').read_text())['files']['Sources/Theseus/Shaders/TheseusShaders.metal']
@@ -220,7 +243,7 @@ def check():
         # Exercise real ar/tar writer with explicit fixture bytes for both path variants.
         # These fixture archives are never copied to dist or presented as installable.
         for arch in ('arm64','arm64e'):
-            deb, expected = make_deb(b'fixture-dylib-not-executable', b'fixture-metal-not-executable', arch)
+            deb, expected = make_deb(b'fixture-dylib-not-executable', b'fixture-metal-not-executable', b'fixture-prefs-not-executable', arch)
             assert deb.startswith(b'!<arch>\n')
             pos, members = 8, {}
             while pos < len(deb):
@@ -236,6 +259,7 @@ def check():
                 assert f'Package: {PKG}\n' in control and f'Version: {VERSION}\n' in control
                 assert f'Architecture: iphoneos-{arch}\n' in control
                 assert 'Name: 27TabBar\n' in control
+                assert 'preferenceloader' in control and 'com.opa334.libsandy' in control
                 assert 'Author: Ning\n' in control and 'Maintainer: Ning\n' in control
                 assert 'Ning&valzevul' not in control
             with tarfile.open(fileobj=io.BytesIO(members['data.tar.gz']), mode='r:gz') as tar:
@@ -245,6 +269,12 @@ def check():
                 assert all(name.startswith('var/jb/') == (arch == 'arm64') for name in files)
                 pl = next(data for name,data in files.items() if name.endswith('SystemTabs.plist'))
                 assert plistlib.loads(pl) == {'Filter':{'Bundles':['com.apple.UIKit']}}
+                sandy_pl = next(data for name,data in files.items() if name.endswith('27TabBar_ReadConfig.plist'))
+                expected_sandy_path = ('/rootfs' if arch == 'arm64e' else '') + '/var/mobile/Library/Accessibility/com.ning.27tabbar.plist'
+                assert plistlib.loads(sandy_pl)['Extensions'][0]['path'] == expected_sandy_path
+                assert any(name.endswith('PreferenceBundles/27TabBarPrefs.bundle/27TabBarPrefs') for name in files)
+                assert any(name.endswith('PreferenceBundles/27TabBarPrefs.bundle/Root.plist') for name in files)
+                assert any(name.endswith('PreferenceLoader/Preferences/27TabBar.plist') for name in files)
             path = temp/f'fixture-{arch}.deb'
             path.write_bytes(deb)
             if sys.platform == 'linux':

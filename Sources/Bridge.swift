@@ -20,6 +20,51 @@ private let ngIsWeChatHost: Bool = {
         || (id.hasPrefix("com.tencent.") && id.hasSuffix(".xin"))
 }()
 
+private struct NGTabBarAdaptiveLayout {
+    static let barHeight: CGFloat = 63
+    static let searchGap: CGFloat = 12
+    static let edgeMargin: CGFloat = 14
+
+    static func compute(barWidth: CGFloat, mainCount: Int, hasSearch: Bool, adaptive: Bool, isRTL: Bool) -> (mainX: CGFloat, mainWidth: CGFloat, searchX: CGFloat?, searchSize: CGFloat) {
+        let maxWidth = max(barWidth - edgeMargin * 2, 0)
+        guard maxWidth > 0 else { return (edgeMargin, 0, nil, barHeight) }
+        if !hasSearch {
+            let mainW: CGFloat
+            if !adaptive || mainCount >= 5 {
+                mainW = maxWidth
+            } else if mainCount == 4 {
+                mainW = min(maxWidth, max(308, (barWidth * 0.80).rounded()))
+            } else if mainCount == 3 {
+                mainW = min(maxWidth, max(264, (barWidth * 0.69).rounded()))
+            } else {
+                mainW = min(maxWidth, max(214, (barWidth * 0.56).rounded()))
+            }
+            let mainX = mainW >= maxWidth - 0.5 ? edgeMargin : ((barWidth - mainW) * 0.5).rounded()
+            return (mainX, mainW, nil, barHeight)
+        }
+        let searchSize = barHeight
+        let maxMain = max(maxWidth - searchGap - searchSize, 120)
+        let mainW: CGFloat
+        if !adaptive || mainCount >= 4 {
+            mainW = maxMain
+        } else if mainCount == 3 {
+            mainW = min(maxMain, max(246, (barWidth * 0.64).rounded()))
+        } else {
+            mainW = min(maxMain, max(196, (barWidth * 0.50).rounded()))
+        }
+        let totalW = mainW + searchGap + searchSize
+        let startX = totalW >= maxWidth - 0.5 ? edgeMargin : ((barWidth - totalW) * 0.5).rounded()
+        if isRTL {
+            let searchX = startX
+            let mainX = searchX + searchSize + searchGap
+            return (mainX, mainW, searchX, searchSize)
+        }
+        let mainX = startX
+        let searchX = mainX + mainW + searchGap
+        return (mainX, mainW, searchX, searchSize)
+    }
+}
+
 private struct TabData: Equatable {
     let identity: ObjectIdentifier
     let title: String?
@@ -30,6 +75,7 @@ private struct TabData: Equatable {
     let badgeColor: UIColor?
     let enabled: Bool
     let isDark: Bool
+    let isSearch: Bool
 
     @MainActor init(_ item: UITabBarItem, _ control: UIView, in bar: UITabBar, index: Int, count: Int, selected: Bool, previous: TabData?) {
         identity = ObjectIdentifier(item)
@@ -60,6 +106,7 @@ private struct TabData: Equatable {
         badge = NGSystemTabBadgeValue(bar, control, index)
         badgeColor = item.badgeColor
         enabled = item.isEnabled && NGSystemTabControlEnabled(control)
+        isSearch = NGSystemTabItemIsSearch(item, control, title)
     }
 
     func makeItem() -> TheseusTabBarItem {
@@ -85,6 +132,16 @@ private struct TabData: Equatable {
     private var fallbackWork: DispatchWorkItem?
     private var activationWork: DispatchWorkItem?
     var data: [TabData] = []
+    var mainData: [TabData] = []
+    var searchButton: UIView?
+    var searchNativeIndex: Int?
+    var searchHostFrame: CGRect = .zero
+    private var searchHostOffset: CGPoint = .zero
+    private var hasSearchHostOffset = false
+    private var lastSearchSyncFrame: CGRect = .null
+    private var lastStandaloneSearchSetting = false
+    private var lastAdaptiveWidthSetting = false
+    private var lastIsSearchSelected = false
     var timer: Timer?
     var scrollSample: [ObjectIdentifier: CGPoint] = [:]
     var activationPending = false
@@ -149,6 +206,70 @@ private struct TabData: Equatable {
         } else {
             parent.addSubview(glass)
         }
+        if let search = searchButton {
+            search.removeFromSuperview()
+            parent.insertSubview(search, aboveSubview: glass)
+        }
+    }
+
+    private func setMainSelectionPillHidden(_ hidden: Bool) {
+        for child in glass.subviews {
+            if let tv = child as? TheseusView {
+                if tv.isHidden != hidden { tv.isHidden = hidden }
+                if !hidden && tv.alpha < 0.99 { tv.alpha = 1 }
+                return
+            }
+            for grand in child.subviews {
+                if let tv = grand as? TheseusView {
+                    if tv.isHidden != hidden { tv.isHidden = hidden }
+                    if !hidden && tv.alpha < 0.99 { tv.alpha = 1 }
+                    return
+                }
+            }
+        }
+    }
+
+    private func teardownSearchButton() {
+        if let search = searchButton {
+            NGSystemTabTeardownSearchButton(search)
+            searchButton = nil
+        }
+        searchNativeIndex = nil
+        searchHostFrame = .zero
+        searchHostOffset = .zero
+        hasSearchHostOffset = false
+        lastSearchSyncFrame = .null
+        if lastIsSearchSelected {
+            lastIsSearchSelected = false
+            setMainSelectionPillHidden(false)
+        }
+    }
+
+    private func ensureSearchButtonMounted(in parent: UIView) -> UIView {
+        if let existing = searchButton {
+            if existing.superview !== parent {
+                existing.removeFromSuperview()
+                if glass.superview === parent {
+                    parent.insertSubview(existing, aboveSubview: glass)
+                } else {
+                    parent.addSubview(existing)
+                }
+            }
+            return existing
+        }
+        let created = NGSystemTabCreateSearchButton { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let idx = self.searchNativeIndex else { return }
+                _ = self.activate(idx)
+            }
+        }
+        searchButton = created
+        if glass.superview === parent {
+            parent.insertSubview(created, aboveSubview: glass)
+        } else {
+            parent.addSubview(created)
+        }
+        return created
     }
 
     deinit {
@@ -201,12 +322,86 @@ private struct TabData: Equatable {
         return (parent, false)
     }
 
-    private func qqPinnedFrame(in host: UIView, window win: UIWindow) -> CGRect {
+    private func qqPinnedFrames(in host: UIView, window win: UIWindow, bar: UITabBar) -> (main: CGRect, search: CGRect?) {
         let safeBottom = (host.window ?? win).safeAreaInsets.bottom
-        let width = max(host.bounds.width - 28, 0)
-        guard width > 0, host.bounds.height > 0 else { return glass.ngHostFrame }
-        let y = host.bounds.maxY - safeBottom + 5 - 63
-        return CGRect(x: 14, y: y, width: width, height: 63)
+        let hasSearch = searchNativeIndex != nil
+        let mainCount = max(mainData.count, max((bar.items?.count ?? 2) - (hasSearch ? 1 : 0), 2))
+        let isRTL = bar.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let layout = NGTabBarAdaptiveLayout.compute(
+            barWidth: host.bounds.width,
+            mainCount: mainCount,
+            hasSearch: hasSearch,
+            adaptive: NG27TBAdaptiveWidthEnabled(),
+            isRTL: isRTL
+        )
+        guard layout.mainWidth > 0, host.bounds.height > 0 else {
+            return (glass.ngHostFrame, hasSearch && !searchHostFrame.isEmpty ? searchHostFrame : nil)
+        }
+        let y = host.bounds.maxY - safeBottom + 5 - NGTabBarAdaptiveLayout.barHeight
+        let mainRect = CGRect(x: layout.mainX, y: y, width: layout.mainWidth, height: NGTabBarAdaptiveLayout.barHeight)
+        let searchRect = layout.searchX.map { CGRect(x: $0, y: y, width: layout.searchSize, height: NGTabBarAdaptiveLayout.barHeight) }
+        return (mainRect, searchRect)
+    }
+
+    private func qqPinnedFrame(in host: UIView, window win: UIWindow) -> CGRect {
+        guard let bar = native else {
+            let safeBottom = (host.window ?? win).safeAreaInsets.bottom
+            let width = max(host.bounds.width - 28, 0)
+            guard width > 0, host.bounds.height > 0 else { return glass.ngHostFrame }
+            let y = host.bounds.maxY - safeBottom + 5 - 63
+            return CGRect(x: 14, y: y, width: width, height: 63)
+        }
+        return qqPinnedFrames(in: host, window: win, bar: bar).main
+    }
+
+    func barRelativeSearchFrame(for bar: UITabBar) -> CGRect {
+        guard let search = searchButton else { return .zero }
+        if NGSystemTabIsQQHost(), let sp = search.superview, sp !== bar.superview,
+           let sWin = search.window, sWin === bar.window, !search.frame.isEmpty {
+            let mapped = bar.convert(search.frame, from: sp)
+            if mapped.width > 0, mapped.height > 0, abs(mapped.minX) <= max(bar.bounds.width, 1) {
+                return mapped
+            }
+        }
+        if hasSearchHostOffset, !searchHostFrame.isEmpty {
+            return CGRect(origin: searchHostOffset, size: searchHostFrame.size)
+        }
+        if let parent = bar.superview, search.superview === parent, !search.frame.isEmpty {
+            let f = search.frame
+            let dx = f.minX - bar.frame.minX
+            let dy = f.minY - bar.frame.minY
+            if abs(dx) <= max(bar.bounds.width, 1) {
+                return CGRect(x: dx, y: dy, width: f.width, height: f.height)
+            }
+        }
+        if !searchHostFrame.isEmpty {
+            return CGRect(x: searchHostFrame.minX - bar.frame.minX,
+                          y: searchHostFrame.minY - bar.frame.minY,
+                          width: searchHostFrame.width, height: searchHostFrame.height)
+        }
+        return .zero
+    }
+
+    private func searchPresentationTarget(for bar: UITabBar) -> CGRect? {
+        guard searchButton != nil, !searchHostFrame.isEmpty else { return nil }
+        let model = bar.layer
+        let presentation = model.presentation()
+        if presentation == nil, let keys = model.animationKeys(), !keys.isEmpty {
+            let held = (!lastSearchSyncFrame.isNull && !lastSearchSyncFrame.isEmpty) ? lastSearchSyncFrame : searchButton?.frame ?? searchHostFrame
+            if !held.isEmpty { return held }
+        }
+        let origin = presentation?.frame.origin ?? model.frame.origin
+        let dx = origin.x - model.frame.minX
+        let dy = origin.y - model.frame.minY
+        let baseOrigin = hasSearchHostOffset
+            ? CGPoint(x: bar.frame.minX + searchHostOffset.x, y: bar.frame.minY + searchHostOffset.y)
+            : searchHostFrame.origin
+        var target = CGRect(x: baseOrigin.x + dx, y: baseOrigin.y + dy,
+                            width: searchHostFrame.width, height: searchHostFrame.height)
+        if NGSystemTabIsQQHost(), target.minY < searchHostFrame.minY - 40 {
+            target.origin.y = searchHostFrame.minY
+        }
+        return target
     }
 
     private func isOffscreen(_ target: CGRect, parent: UIView, in win: UIWindow) -> Bool {
@@ -252,27 +447,45 @@ private struct TabData: Equatable {
         let secondary = NGSystemTabSecondaryHostView(bar)
         let secondaryInParent = secondary?.superview === parent ? secondary : nil
         let barInParent = bar.superview === parent
+        var moved = false
         if glass.superview !== parent {
             reparentGlass(to: parent, above: secondaryInParent ?? (barInParent ? bar : nil))
             return true
         }
-        if parent.subviews.last === glass { return false }
         if !barInParent && secondaryInParent == nil {
-            parent.bringSubviewToFront(glass)
-            return true
+            if parent.subviews.last !== glass && (searchButton == nil || parent.subviews.last !== searchButton) {
+                parent.bringSubviewToFront(glass)
+                moved = true
+            }
+        } else {
+            let siblings = parent.subviews
+            let barIndex = barInParent ? (siblings.firstIndex(where: { $0 === bar }) ?? -1) : -1
+            let secIndex = secondaryInParent.flatMap { s in siblings.firstIndex(where: { $0 === s }) } ?? -1
+            let topNativeIndex = max(barIndex, secIndex)
+            if topNativeIndex >= 0,
+               let replacementIndex = siblings.firstIndex(where: { $0 === glass }),
+               replacementIndex <= topNativeIndex {
+                let anchor = (secIndex > barIndex ? secondaryInParent : nil) ?? bar
+                parent.insertSubview(glass, aboveSubview: anchor)
+                moved = true
+            }
         }
-        let siblings = parent.subviews
-        let barIndex = barInParent ? (siblings.firstIndex(where: { $0 === bar }) ?? -1) : -1
-        let secIndex = secondaryInParent.flatMap { s in siblings.firstIndex(where: { $0 === s }) } ?? -1
-        let topNativeIndex = max(barIndex, secIndex)
-        if topNativeIndex >= 0,
-           let replacementIndex = siblings.firstIndex(where: { $0 === glass }),
-           replacementIndex <= topNativeIndex {
-            let anchor = (secIndex > barIndex ? secondaryInParent : nil) ?? bar
-            parent.insertSubview(glass, aboveSubview: anchor)
-            return true
+        if let search = searchButton {
+            if search.superview !== parent {
+                search.removeFromSuperview()
+                parent.insertSubview(search, aboveSubview: glass)
+                moved = true
+            } else {
+                let siblings = parent.subviews
+                let glassIdx = siblings.firstIndex(where: { $0 === glass }) ?? -1
+                let searchIdx = siblings.firstIndex(where: { $0 === search }) ?? -1
+                if glassIdx >= 0 && searchIdx <= glassIdx {
+                    parent.insertSubview(search, aboveSubview: glass)
+                    moved = true
+                }
+            }
         }
-        return false
+        return moved
     }
 
     private func presentationFrame(for bar: UITabBar) -> (target: CGRect, opacity: CGFloat, matchesModel: Bool) {
@@ -329,6 +542,7 @@ private struct TabData: Equatable {
         presentationLink = nil
         presentationTicker = nil
         lastSyncFrame = .null
+        lastSearchSyncFrame = .null
         idlePresentationFrames = 0
     }
 
@@ -357,6 +571,8 @@ private struct TabData: Equatable {
             stopPresentationTracking()
             glass.isHidden = true
             glass.isUserInteractionEnabled = false
+            searchButton?.isHidden = true
+            searchButton?.isUserInteractionEnabled = false
             return
         }
         if (!NGSystemTabIsQQHost() || (glass.window != nil && NGSystemTabTransitionState(bar) == 0)),
@@ -382,11 +598,14 @@ private struct TabData: Equatable {
                NGSystemTabTransitionState(bar) != 0 {
                 stopPresentationTracking()
                 glass.isUserInteractionEnabled = false
+                searchButton?.isUserInteractionEnabled = false
                 return
             }
             stopPresentationTracking()
             glass.isHidden = true
             glass.isUserInteractionEnabled = false
+            searchButton?.isHidden = true
+            searchButton?.isUserInteractionEnabled = false
             return
         }
         let parent = resolved.parent
@@ -395,9 +614,12 @@ private struct TabData: Equatable {
             stopPresentationTracking()
             glass.isHidden = true
             glass.isUserInteractionEnabled = false
+            searchButton?.isHidden = true
+            searchButton?.isUserInteractionEnabled = false
             return
         }
         let targetFrame: CGRect
+        let targetSearchFrame: CGRect?
         let targetOpacity: CGFloat
         let hidden: Bool
         let interactive: Bool
@@ -405,7 +627,9 @@ private struct TabData: Equatable {
         let keepTracking: Bool
         if resolved.qqPinned {
             let tState = NGSystemTabTransitionState(bar)
-            targetFrame = qqPinnedFrame(in: parent, window: win)
+            let pinned = qqPinnedFrames(in: parent, window: win, bar: bar)
+            targetFrame = pinned.main
+            targetSearchFrame = pinned.search
             if tState != 0 {
                 hidden = false
                 targetOpacity = 1
@@ -423,6 +647,7 @@ private struct TabData: Equatable {
             let offscreen = isOffscreen(info.target, parent: parent, in: win)
             hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
             targetFrame = info.target
+            targetSearchFrame = searchPresentationTarget(for: bar)
             targetOpacity = info.opacity
             interactive = !hidden && bar.isUserInteractionEnabled
             matchesModel = info.matchesModel
@@ -433,7 +658,13 @@ private struct TabData: Equatable {
         let needFrame = !hidden && !glass.ngHostIsInteracting && !targetFrame.isEmpty && (lastSyncFrame != targetFrame || glass.frame != targetFrame)
         let needMask = bar.layer.mask !== nativeMask
         let needMaskFrame = nativeMask.frame != bar.bounds
-        if needHidden || needAlpha || needFrame || needMask || needMaskFrame {
+        let search = searchButton
+        let needSearchHidden = search != nil && search!.isHidden != hidden
+        let needSearchAlpha = search != nil && !hidden && abs(search!.alpha - targetOpacity) > 0.001
+        let needSearchFrame = search != nil && !hidden && targetSearchFrame != nil && !targetSearchFrame!.isEmpty &&
+            (lastSearchSyncFrame != targetSearchFrame! || search!.frame != targetSearchFrame!)
+        if needHidden || needAlpha || needFrame || needMask || needMaskFrame ||
+           needSearchHidden || needSearchAlpha || needSearchFrame {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             if needFrame {
@@ -445,6 +676,15 @@ private struct TabData: Equatable {
             }
             if needAlpha { glass.alpha = targetOpacity }
             if needHidden { glass.isHidden = hidden }
+            if let search {
+                if needSearchFrame, let sf = targetSearchFrame {
+                    if resolved.qqPinned && searchHostFrame != sf { searchHostFrame = sf }
+                    search.frame = sf
+                    lastSearchSyncFrame = sf
+                }
+                if needSearchAlpha { search.alpha = targetOpacity }
+                if needSearchHidden { search.isHidden = hidden }
+            }
             if needMask { bar.layer.mask = nativeMask }
             if needMaskFrame { nativeMask.frame = bar.bounds }
             CATransaction.commit()
@@ -455,6 +695,10 @@ private struct TabData: Equatable {
         }
         if glass.isUserInteractionEnabled != interactive {
             glass.isUserInteractionEnabled = interactive
+            changed = true
+        }
+        if let search, search.isUserInteractionEnabled != interactive {
+            search.isUserInteractionEnabled = interactive
             changed = true
         }
         if timer == nil {
@@ -487,7 +731,8 @@ private struct TabData: Equatable {
             if glass.superview === parent, NGSystemTabTransitionState(bar) == 0,
                !bar.isHidden, !bar.isCustomizing, !NGSystemTabSecondaryHidden(bar),
                bar.alpha > 0.01, bar.isUserInteractionEnabled {
-                let target = qqPinnedFrame(in: parent, window: win)
+                let pinned = qqPinnedFrames(in: parent, window: win, bar: bar)
+                let target = pinned.main
                 if !target.isEmpty {
                     if glass.isHidden { glass.isHidden = false }
                     if glass.alpha != bar.alpha { glass.alpha = bar.alpha }
@@ -497,6 +742,16 @@ private struct TabData: Equatable {
                         lastSyncFrame = target
                     }
                     if !glass.isUserInteractionEnabled { glass.isUserInteractionEnabled = true }
+                }
+                if let search = searchButton, let sf = pinned.search, !sf.isEmpty {
+                    if search.isHidden { search.isHidden = false }
+                    if search.alpha != bar.alpha { search.alpha = bar.alpha }
+                    if search.frame != sf {
+                        searchHostFrame = sf
+                        search.frame = sf
+                        lastSearchSyncFrame = sf
+                    }
+                    if !search.isUserInteractionEnabled { search.isUserInteractionEnabled = true }
                 }
             }
         } else if glass.superview === parent, !bar.isHidden, !bar.isCustomizing,
@@ -514,6 +769,19 @@ private struct TabData: Equatable {
                     lastSyncFrame = modelTarget
                 }
                 if !glass.isUserInteractionEnabled { glass.isUserInteractionEnabled = true }
+                if let search = searchButton, !searchHostFrame.isEmpty {
+                    let sOrigin = hasSearchHostOffset
+                        ? CGPoint(x: bar.frame.minX + searchHostOffset.x, y: bar.frame.minY + searchHostOffset.y)
+                        : searchHostFrame.origin
+                    let sTarget = CGRect(origin: sOrigin, size: searchHostFrame.size)
+                    if search.isHidden { search.isHidden = false }
+                    if search.alpha != bar.alpha { search.alpha = bar.alpha }
+                    if search.frame != sTarget {
+                        search.frame = sTarget
+                        lastSearchSyncFrame = sTarget
+                    }
+                    if !search.isUserInteractionEnabled { search.isUserInteractionEnabled = true }
+                }
             }
         }
         glass.ngHealStuckInteraction()
@@ -567,10 +835,13 @@ private struct TabData: Equatable {
     }
 
     func needsPeriodicUpdate(for bar: UITabBar) -> Bool {
+        if NG27TBStandaloneSearchEnabled() != lastStandaloneSearchSetting ||
+           NG27TBAdaptiveWidthEnabled() != lastAdaptiveWidthSetting { return true }
         guard let win = bar.window, let resolved = resolvedHostParent(for: bar) else { return true }
         let parent = resolved.parent
         guard glass.superview === parent else { return true }
-        if parent.subviews.last !== glass {
+        if let search = searchButton, search.superview !== parent { return true }
+        if parent.subviews.last !== glass && (searchButton == nil || parent.subviews.last !== searchButton) {
             let barInParent = bar.superview === parent
             let secView = NGSystemTabSecondaryHostView(bar)
             let secInParent = secView?.superview === parent ? secView : nil
@@ -721,13 +992,16 @@ private struct TabData: Equatable {
         ensureMountedAbove(bar)
         let resolved = resolvedHostParent(for: bar)
         let targetFrame: CGRect
+        let targetSearchFrame: CGRect?
         let targetOpacity: CGFloat
         let hidden: Bool
         let interactive: Bool
         let animating: Bool
         if let resolved, resolved.qqPinned, let win = bar.window ?? resolved.parent.window {
             let tState = NGSystemTabTransitionState(bar)
-            targetFrame = qqPinnedFrame(in: resolved.parent, window: win)
+            let pinned = qqPinnedFrames(in: resolved.parent, window: win, bar: bar)
+            targetFrame = pinned.main
+            targetSearchFrame = pinned.search
             if tState != 0 {
                 hidden = false
                 targetOpacity = 1
@@ -749,6 +1023,7 @@ private struct TabData: Equatable {
             }
             hidden = bar.isHidden || bar.isCustomizing || NGSystemTabSecondaryHidden(bar) || info.opacity <= 0.005 || offscreen
             targetFrame = info.target
+            targetSearchFrame = searchPresentationTarget(for: bar)
             targetOpacity = info.opacity
             interactive = !hidden && bar.isUserInteractionEnabled
             if let win = bar.window {
@@ -763,7 +1038,12 @@ private struct TabData: Equatable {
         let needHidden = glass.isHidden != hidden
         let needAlpha = abs(glass.alpha - targetOpacity) > 0.001
         let needFrame = !hidden && !glass.ngHostIsInteracting && !targetFrame.isEmpty && glass.frame != targetFrame
-        if needMaskFrame || needMaskReassert || needHidden || needAlpha || needFrame {
+        let search = searchButton
+        let needSearchHidden = search != nil && search!.isHidden != hidden
+        let needSearchAlpha = search != nil && abs(search!.alpha - targetOpacity) > 0.001
+        let needSearchFrame = search != nil && !hidden && targetSearchFrame != nil && !targetSearchFrame!.isEmpty && search!.frame != targetSearchFrame!
+        if needMaskFrame || needMaskReassert || needHidden || needAlpha || needFrame ||
+           needSearchHidden || needSearchAlpha || needSearchFrame {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             if needMaskFrame { nativeMask.frame = bar.bounds }
@@ -778,6 +1058,15 @@ private struct TabData: Equatable {
                 glass.frame = targetFrame
                 lastSyncFrame = targetFrame
             }
+            if let search {
+                if needSearchHidden { search.isHidden = hidden }
+                if needSearchAlpha { search.alpha = targetOpacity }
+                if needSearchFrame, let sf = targetSearchFrame {
+                    if resolved?.qqPinned == true && searchHostFrame != sf { searchHostFrame = sf }
+                    search.frame = sf
+                    lastSearchSyncFrame = sf
+                }
+            }
             CATransaction.commit()
         }
         NGSystemTabWatchBarLayer(bar, nativeMask)
@@ -787,6 +1076,9 @@ private struct TabData: Equatable {
         }
         if glass.isUserInteractionEnabled != interactive {
             glass.isUserInteractionEnabled = interactive
+        }
+        if let search, search.isUserInteractionEnabled != interactive {
+            search.isUserInteractionEnabled = interactive
         }
         if bar.window != nil, !isBackgrounded, UIApplication.shared.applicationState != .background {
             startMetadataTimer(mount: generation)
@@ -811,10 +1103,13 @@ private struct TabData: Equatable {
            glass.superview === preferred,
            NGSystemTabTransitionState(bar) != 0 {
             glass.isUserInteractionEnabled = false
+            searchButton?.isUserInteractionEnabled = false
             return
         }
         glass.isHidden = true
         glass.isUserInteractionEnabled = false
+        searchButton?.isHidden = true
+        searchButton?.isUserInteractionEnabled = false
     }
 
     func pauseForBackground() {
@@ -901,20 +1196,27 @@ private struct TabData: Equatable {
         }
         glass.removeFromSuperview()
         glass.ngExcludedBar = nil
+        teardownSearchButton()
         data.removeAll()
+        mainData.removeAll()
         scrollSample.removeAll()
         lastPeriodicItemSnapshot.removeAll()
         isBackgrounded = false
     }
 
-    func apply(_ tabs: [TabData], index: Int, bar: UITabBar, frame: CGRect) {
+    func apply(_ tabs: [TabData], index: Int, bar: UITabBar, frame: CGRect, searchIndex: Int?, searchFrame: CGRect?, hostParent: UIView) {
         guard canUpdate() else { return }
+        lastStandaloneSearchSetting = NG27TBStandaloneSearchEnabled()
+        lastAdaptiveWidthSetting = NG27TBAdaptiveWidthEnabled()
         if glass.superview == nil || glass.superview === bar.superview {
             hostOffset = CGPoint(x: frame.minX - bar.frame.minX, y: frame.minY - bar.frame.minY)
             hasHostOffset = true
         }
         // Do not write geometry during Theseus's press / stretch transform.
-        if glass.ngHostFrame != frame { glass.ngApplyHostFrame(frame) }
+        if glass.ngHostFrame != frame {
+            glass.ngApplyHostFrame(frame)
+            lastSyncFrame = frame
+        }
         if nativeMask.frame != bar.bounds {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -931,15 +1233,83 @@ private struct TabData: Equatable {
         if glass.selectedTintColor != selectedTint { glass.selectedTintColor = selectedTint }
         let unselected = bar.unselectedItemTintColor ?? TheseusTabBar.nativeUnselectedTint
         if glass.unselectedTintColor != unselected { glass.unselectedTintColor = unselected }
-        if tabs != data {
-            if data.map(\.identity) == tabs.map(\.identity) {
-                glass.ngRefreshItems(tabs.map { $0.makeItem() }, changed: tabs.indices.filter { tabs[$0] != data[$0] })
-            } else {
-                glass.items = tabs.map { $0.makeItem() }
+
+        let mainTabs: [TabData]
+        let searchTab: TabData?
+        if let sIdx = searchIndex, sIdx == tabs.count - 1, tabs.count >= 3, let sFrame = searchFrame, !sFrame.isEmpty {
+            mainTabs = Array(tabs[0..<sIdx])
+            searchTab = tabs[sIdx]
+            searchNativeIndex = sIdx
+            if searchButton?.superview == nil || searchButton?.superview === bar.superview {
+                searchHostOffset = CGPoint(x: sFrame.minX - bar.frame.minX, y: sFrame.minY - bar.frame.minY)
+                hasSearchHostOffset = true
             }
-            data = tabs
+            searchHostFrame = sFrame
+        } else {
+            mainTabs = tabs
+            searchTab = nil
+            teardownSearchButton()
         }
-        if !activationPending { glass.ngApplySelection(index) }
+
+        if mainTabs != mainData {
+            if mainData.map(\.identity) == mainTabs.map(\.identity) {
+                glass.ngRefreshItems(mainTabs.map { $0.makeItem() }, changed: mainTabs.indices.filter { mainTabs[$0] != mainData[$0] })
+            } else {
+                glass.items = mainTabs.map { $0.makeItem() }
+            }
+            mainData = mainTabs
+        }
+        data = tabs
+
+        let searchSelected = (searchNativeIndex != nil && index == searchNativeIndex!)
+        if let searchTab, let sFrame = searchFrame, !sFrame.isEmpty {
+            let btn = ensureSearchButtonMounted(in: hostParent)
+            let effectiveStyle = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
+            let isDark = effectiveStyle == .dark || (effectiveStyle == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
+            NGSystemTabConfigureSearchButton(
+                btn,
+                searchTab.icon,
+                searchTab.selectedIcon,
+                searchTab.title,
+                searchTab.accessibility,
+                searchTab.badge,
+                searchTab.badgeColor,
+                selectedTint,
+                unselected,
+                searchSelected,
+                searchTab.enabled,
+                isDark,
+                effectiveStyle
+            )
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if btn.frame != sFrame {
+                btn.frame = sFrame
+                lastSearchSyncFrame = sFrame
+            }
+            if isPresented {
+                btn.isHidden = glass.isHidden
+                btn.alpha = glass.alpha
+                btn.isUserInteractionEnabled = glass.isUserInteractionEnabled
+            }
+            CATransaction.commit()
+        }
+
+        if !activationPending {
+            if searchSelected {
+                glass.ngApplySelection(-1)
+                setMainSelectionPillHidden(true)
+                lastIsSearchSelected = true
+            } else {
+                if lastIsSearchSelected {
+                    setMainSelectionPillHidden(false)
+                    lastIsSearchSelected = false
+                }
+                if index >= 0 && index < mainTabs.count {
+                    glass.ngApplySelection(index)
+                }
+            }
+        }
         recordPeriodicSnapshot(for: bar)
         // Hosted platter uses native UIVisualEffectView blur and ignores
         // invalidateBackground(); skip the 128-view scroll-tree BFS in hosted mode.
@@ -1015,7 +1385,16 @@ private struct TabData: Equatable {
             return nil
         }
         let selected = NGSystemTabSelectedIndex(bar, buttons)
-        return selected >= 0 ? selected : index
+        let resolvedIndex = selected >= 0 ? selected : index
+        if let sIdx = searchNativeIndex, resolvedIndex == sIdx {
+            glass.ngApplySelection(-1)
+            setMainSelectionPillHidden(true)
+            lastIsSearchSelected = true
+        } else if lastIsSearchSelected {
+            setMainSelectionPillHidden(false)
+            lastIsSearchSelected = false
+        }
+        return resolvedIndex
     }
 }
 
@@ -1035,7 +1414,8 @@ private struct TabData: Equatable {
                 let generation = refreshGeneration
                 DispatchQueue.main.async {
                     guard generation == refreshGeneration else { return }
-                    guard !NGSystemTabIsCapturing() else { return }
+                    guard NG27TBIsEnabled() else { return }
+                    guard !NGSystemTabIsCapturing() else { NG27TBDeferUntilCaptureEnds(); return }
                     if isBackground {
                         let owned = states.objectEnumerator()?.allObjects as? [SystemTabsState] ?? []
                         for state in owned { state.pauseForBackground() }
@@ -1052,24 +1432,24 @@ private struct TabData: Equatable {
     }
 
     @objc(wakePresentation:) static func wakePresentation(_ bar: UITabBar) {
-        guard Thread.isMainThread, !NGSystemTabIsCapturing() else { return }
+        guard Thread.isMainThread, NG27TBIsEnabled(), !NGSystemTabIsCapturing() else { return }
         states.object(forKey: bar)?.wakePresentation()
     }
 
     @objc(wakeTransition:duration:) static func wakeTransition(_ bar: UITabBar, duration: Double) {
-        guard Thread.isMainThread, !NGSystemTabIsCapturing() else { return }
+        guard Thread.isMainThread, NG27TBIsEnabled(), !NGSystemTabIsCapturing() else { return }
         states.object(forKey: bar)?.wakePresentation(forDuration: max(duration, 0))
     }
 
     @objc(suspend:) static func suspend(_ bar: UITabBar) {
-        guard Thread.isMainThread else { return }
-        guard !NGSystemTabIsCapturing() else { return }
+        guard Thread.isMainThread, NG27TBIsEnabled() else { return }
+        guard !NGSystemTabIsCapturing() else { NG27TBDeferUntilCaptureEnds(); return }
         states.object(forKey: bar)?.suspend()
     }
 
     @objc(detach:) static func detach(_ bar: UITabBar) {
         guard Thread.isMainThread else { return }
-        guard !NGSystemTabIsCapturing() else { return }
+        guard !NGSystemTabIsCapturing() else { NG27TBDeferUntilCaptureEnds(); return }
         let state = states.object(forKey: bar)
         states.removeObject(forKey: bar)
         state?.detach()
@@ -1080,7 +1460,7 @@ private struct TabData: Equatable {
             DispatchQueue.main.async { detachAll() }
             return
         }
-        guard !NGSystemTabIsCapturing() else { return }
+        guard !NGSystemTabIsCapturing() else { NG27TBDeferUntilCaptureEnds(); return }
         refreshGeneration &+= 1
         let owned = states.objectEnumerator()?.allObjects as? [SystemTabsState] ?? []
         states.removeAllObjects()
@@ -1094,7 +1474,8 @@ private struct TabData: Equatable {
             DispatchQueue.main.async { refreshVisible() }
             return
         }
-        guard !NGSystemTabIsCapturing() else { return }
+        guard NG27TBIsEnabled() else { return }
+        guard !NGSystemTabIsCapturing() else { NG27TBDeferUntilCaptureEnds(); return }
         let generation = refreshGeneration
         let app = UIApplication.shared
         guard app.applicationState != .background else { return }
@@ -1125,8 +1506,8 @@ private struct TabData: Equatable {
         var queue = windows.map { ($0 as UIView, 0) }
         var cursor = 0
         while cursor < queue.count, cursor < maxNodes {
-            guard generation == refreshGeneration else { return }
-            guard !NGSystemTabIsCapturing() else { return }
+            guard generation == refreshGeneration, NG27TBIsEnabled() else { return }
+            guard !NGSystemTabIsCapturing() else { NG27TBDeferUntilCaptureEnds(); return }
             let (view, depth) = queue[cursor]
             cursor += 1
             guard (view is UIWindow || view.window != nil), !view.isHidden, !view.layer.isHidden, view.alpha > 0.01,
@@ -1143,7 +1524,13 @@ private struct TabData: Equatable {
         }
     }
 
-    private static func layoutFrame(for bar: UITabBar, in win: UIWindow, parent: UIView) -> CGRect? {
+    private static func standaloneSearchIndex(in tabs: [TabData]) -> Int? {
+        guard NG27TBStandaloneSearchEnabled(), tabs.count >= 3 else { return nil }
+        let last = tabs.count - 1
+        return tabs[last].isSearch ? last : nil
+    }
+
+    private static func layoutFrames(for bar: UITabBar, in win: UIWindow, parent: UIView, mainCount: Int, hasSearch: Bool) -> (main: CGRect, search: CGRect?)? {
         let box = bar.convert(bar.bounds, to: win)
         let visibleBottom = win.bounds.maxY
         guard win.traitCollection.userInterfaceIdiom == .phone,
@@ -1151,15 +1538,35 @@ private struct TabData: Equatable {
               box.width >= 260, box.width >= win.bounds.width * 0.90,
               box.height >= 40, box.height <= 112,
               box.intersects(win.bounds), abs(box.maxY - visibleBottom) <= 12 else { return nil }
-        let y = min(box.maxY, visibleBottom) - win.safeAreaInsets.bottom + 5 - 63
-        let rect = CGRect(x: box.minX + 14, y: y, width: box.width - 28, height: 63)
-        let result = parent.convert(rect, from: win)
-        return result.width > 0 && result.height > 0 ? result : nil
+        let y = min(box.maxY, visibleBottom) - win.safeAreaInsets.bottom + 5 - NGTabBarAdaptiveLayout.barHeight
+        let isRTL = bar.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let layout = NGTabBarAdaptiveLayout.compute(
+            barWidth: box.width,
+            mainCount: mainCount,
+            hasSearch: hasSearch,
+            adaptive: NG27TBAdaptiveWidthEnabled(),
+            isRTL: isRTL
+        )
+        let mainWin = CGRect(x: box.minX + layout.mainX, y: y, width: layout.mainWidth, height: NGTabBarAdaptiveLayout.barHeight)
+        let mainResult = parent.convert(mainWin, from: win)
+        guard mainResult.width > 0 && mainResult.height > 0 else { return nil }
+        var searchResult: CGRect? = nil
+        if let sx = layout.searchX {
+            let searchWin = CGRect(x: box.minX + sx, y: y, width: layout.searchSize, height: NGTabBarAdaptiveLayout.barHeight)
+            let converted = parent.convert(searchWin, from: win)
+            if converted.width > 0 && converted.height > 0 { searchResult = converted }
+        }
+        return (mainResult, searchResult)
     }
 
     @objc(update:) static func update(_ bar: UITabBar) {
         guard Thread.isMainThread else { return }
-        guard !NGSystemTabIsCapturing() else { return }
+        guard NG27TBIsEnabled() else {
+            if NGSystemTabIsCapturing() { NG27TBDeferUntilCaptureEnds(); return }
+            detach(bar)
+            return
+        }
+        guard !NGSystemTabIsCapturing() else { NG27TBDeferUntilCaptureEnds(); return }
         observed.add(bar)
         _ = lifecycle
         let previous = states.object(forKey: bar)
@@ -1190,10 +1597,6 @@ private struct TabData: Equatable {
             return
         }
         guard previous?.isPresented == true || (!UIAccessibility.isVoiceOverRunning && !UIAccessibility.isReduceTransparencyEnabled) else { return }
-        guard let frame = layoutFrame(for: bar, in: win, parent: hostParent) else {
-            previous?.recordOffscreenPosition(for: bar)
-            NGSystemTabNote("geometry-update-deferred", bar); return
-        }
         guard let items = bar.items, let buttons = NGSystemTabControls(bar, items.count) else {
             NGSystemTabNote("native-buttons-update-deferred", bar); return
         }
@@ -1218,6 +1621,12 @@ private struct TabData: Equatable {
         guard tabs.allSatisfy({ $0.title != nil || $0.icon != nil || $0.selectedIcon != nil }) else {
             NGSystemTabNote("tab-content-update-deferred", bar); return
         }
+        let searchIndex = standaloneSearchIndex(in: tabs)
+        let mainCount = searchIndex != nil ? (tabs.count - 1) : tabs.count
+        guard let frames = layoutFrames(for: bar, in: win, parent: hostParent, mainCount: mainCount, hasSearch: searchIndex != nil) else {
+            previous?.recordOffscreenPosition(for: bar)
+            NGSystemTabNote("geometry-update-deferred", bar); return
+        }
         let state: SystemTabsState
         if let previous, previous.isPresented, previous.glass.superview === hostParent {
             state = previous
@@ -1226,42 +1635,48 @@ private struct TabData: Equatable {
             state = SystemTabsState(bar)
             guard !NGSystemTabIsCapturing() else { return }
             states.setObject(state, forKey: bar)
-            state.glass.selectedIndex = index
+            state.glass.selectedIndex = (searchIndex != nil && index == searchIndex!) ? -1 : index
             state.glass.preferredItemWidth = 66
-            state.glass.ngHostFrame = frame
-            state.apply(tabs, index: index, bar: bar, frame: frame)
-            state.attach(to: bar, in: hostParent, at: frame)
+            state.glass.ngHostFrame = frames.main
+            state.apply(tabs, index: index, bar: bar, frame: frames.main, searchIndex: searchIndex, searchFrame: frames.search, hostParent: hostParent)
+            state.attach(to: bar, in: hostParent, at: frames.main)
+            if state.searchButton != nil {
+                state.preserveReplacement(bar)
+            }
+            if searchIndex != nil && index == searchIndex! {
+                state.apply(tabs, index: index, bar: bar, frame: frames.main, searchIndex: searchIndex, searchFrame: frames.search, hostParent: hostParent)
+            }
             return
         }
-        state.apply(tabs, index: index, bar: bar, frame: frame)
+        state.apply(tabs, index: index, bar: bar, frame: frames.main, searchIndex: searchIndex, searchFrame: frames.search, hostParent: hostParent)
     }
 
     @objc(usesOverlay:) static func usesOverlay(_ bar: UITabBar) -> Bool {
-        guard Thread.isMainThread, !NGSystemTabIsCapturing(),
+        guard Thread.isMainThread, NG27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return false }
         return state.glass.superview != nil && bar.layer.mask === state.nativeMask
     }
 
     @objc(hasPresentedOverlay:) static func hasPresentedOverlay(_ bar: UITabBar) -> Bool {
-        guard Thread.isMainThread, !NGSystemTabIsCapturing(),
+        guard Thread.isMainThread, NG27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return false }
         return true
     }
 
     @objc(overlayViewForBar:) static func overlayViewForBar(_ bar: UITabBar) -> UIView? {
-        guard Thread.isMainThread, !NGSystemTabIsCapturing(),
+        guard Thread.isMainThread, NG27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return nil }
         return state.glass
     }
 
     @objc(overlayFrameInBar:) static func overlayFrameInBar(_ bar: UITabBar) -> CGRect {
-        guard Thread.isMainThread, !NGSystemTabIsCapturing(),
+        guard Thread.isMainThread, NG27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return .zero }
         return state.barRelativeOverlayFrame(for: bar)
     }
 
     @objc(overlayForHitTest:) static func overlayForHitTest(_ bar: UITabBar) -> UIView? {
-        guard Thread.isMainThread, !NGSystemTabIsCapturing(),
+        guard Thread.isMainThread, NG27TBIsEnabled(), !NGSystemTabIsCapturing(),
               let state = states.object(forKey: bar), state.isPresented else { return nil }
         guard bar.layer.mask === state.nativeMask else { return nil }
         if bar.window != nil, bar.superview != nil {
@@ -1271,5 +1686,31 @@ private struct TabData: Equatable {
               !state.glass.isHidden, state.glass.alpha > 0.01,
               state.glass.isUserInteractionEnabled else { return nil }
         return state.glass
+    }
+
+    @objc(searchOverlayViewForBar:) static func searchOverlayViewForBar(_ bar: UITabBar) -> UIView? {
+        guard Thread.isMainThread, NG27TBIsEnabled(), !NGSystemTabIsCapturing(),
+              let state = states.object(forKey: bar), state.isPresented else { return nil }
+        return state.searchButton
+    }
+
+    @objc(searchOverlayFrameInBar:) static func searchOverlayFrameInBar(_ bar: UITabBar) -> CGRect {
+        guard Thread.isMainThread, NG27TBIsEnabled(), !NGSystemTabIsCapturing(),
+              let state = states.object(forKey: bar), state.isPresented else { return .zero }
+        return state.barRelativeSearchFrame(for: bar)
+    }
+
+    @objc(searchOverlayForHitTest:) static func searchOverlayForHitTest(_ bar: UITabBar) -> UIView? {
+        guard Thread.isMainThread, NG27TBIsEnabled(), !NGSystemTabIsCapturing(),
+              let state = states.object(forKey: bar), state.isPresented else { return nil }
+        guard bar.layer.mask === state.nativeMask else { return nil }
+        if bar.window != nil, bar.superview != nil {
+            state.repairForTouch(bar)
+        }
+        guard let search = state.searchButton,
+              search.superview != nil,
+              !search.isHidden, search.alpha > 0.01,
+              search.isUserInteractionEnabled else { return nil }
+        return search
     }
 }

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>独立搜索与底栏自适应宽度仅在启用液态底栏时生效，切换开关后实时应用。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.27tabbar</string>
+			<key>key</key>
+			<string>TabBarEnabled</string>
+			<key>label</key>
+			<string>启用</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.ning.27tabbar</string>
+			<key>key</key>
+			<string>TabBarStandaloneSearchEnabled</string>
+			<key>label</key>
+			<string>独立搜索</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.ning.27tabbar</string>
+			<key>key</key>
+			<string>TabBarAdaptiveWidthEnabled</string>
+			<key>label</key>
+			<string>底栏自适应宽度</string>
+		</dict>
+	</array>
+	<key>title</key>
+	<string>27TabBar</string>
+</dict>
+</plist>

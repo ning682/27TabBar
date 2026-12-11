@@ -192,6 +192,47 @@ qqHostMode = false
 qqSecondaryHost = nil
 qqPreferredHost = nil
 qqTransitionState = 0
+// Adaptive width (4-tab & 5-tab & 2/3-tab) and standalone search button tests.
+win.bounds = CGRect(x: 0, y: 0, width: 393, height: 852)
+bar.frame = CGRect(x: 0, y: 769, width: 393, height: 83)
+bar.bounds = CGRect(x: 0, y: 0, width: 393, height: 83)
+bar.layer.frame = bar.frame
+items[0].isEnabled = true
+bar.items = items
+bar.controls = (0..<4).map { _ in UIControl() }
+bar.controls?[2].nativeTitle = "  App  "
+bar.controls?[2].nativeImage = existingImage
+bar.selectedItem = items[1]
+ng27Enabled = true
+ng27StandaloneSearch = false
+ng27AdaptiveWidth = true
+SystemTabsBridge.update(bar)
+guard let adaptiveGlass = parent.subviews.compactMap({ $0 as? TheseusTabBar }).first else { fatalError("No adaptive glass") }
+// 4-tab adaptive width on 393pt screen: round(393*0.80)=314, centered at x=40.
+precondition(abs(adaptiveGlass.frame.width - 314) < 0.5 && abs(adaptiveGlass.frame.minX - 40) < 0.5)
+// Enable standalone search (3+1): mainW = round(393*0.64) = 252, search = 63, gap = 12, total = 327, startX = 33.
+ng27StandaloneSearch = true
+SystemTabsBridge.update(bar)
+guard let searchView = SystemTabsBridge.searchOverlayViewForBar(bar) as? SearchButtonStandin else { fatalError("No search overlay") }
+precondition(adaptiveGlass.items.count == 3)
+precondition(abs(adaptiveGlass.frame.width - 252) < 0.5 && abs(adaptiveGlass.frame.minX - 33) < 0.5)
+precondition(abs(searchView.frame.width - 63) < 0.5 && abs(searchView.frame.minX - (33 + 252 + 12)) < 0.5)
+// Tapping standalone search selects item 3 and hides main selection pill.
+nativeAllowsSelection = true
+searchView.onTap?()
+drainMain()
+precondition(bar.selectedItem === items[3] && searchView.isSelectedState)
+// Disabling master switch detaches both main glass and search button and restores native bar.
+ng27Enabled = false
+SystemTabsBridge.detachAll()
+precondition(bar.layer.mask == nil && adaptiveGlass.superview == nil && searchView.superview == nil && searchView.tornDown)
+ng27Enabled = true
+ng27StandaloneSearch = false
+ng27AdaptiveWidth = false
+win.bounds = CGRect(x: 0, y: 0, width: 430, height: 932)
+bar.frame = CGRect(x: 0, y: 849, width: 430, height: 83)
+bar.bounds = CGRect(x: 0, y: 0, width: 430, height: 83)
+bar.layer.frame = bar.frame
 // Drive the actual gesture gate with overlapping recognizer lifetimes.
 let press = NSObject(), pan = NSObject()
 let pressID = ObjectIdentifier(press), panID = ObjectIdentifier(pan)

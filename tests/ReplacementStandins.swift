@@ -200,6 +200,58 @@ func NGActivateSystemTabControl(_ bar: UITabBar, _ control: UIView, _ index: Int
     }
     return true
 }
+var ng27Enabled = true
+var ng27StandaloneSearch = false
+var ng27AdaptiveWidth = false
+var ng27DeferredReconcile = 0
+func NG27TBIsEnabled() -> Bool { ng27Enabled }
+func NG27TBStandaloneSearchEnabled() -> Bool { ng27Enabled && ng27StandaloneSearch }
+func NG27TBAdaptiveWidthEnabled() -> Bool { ng27Enabled && ng27AdaptiveWidth }
+func NG27TBDeferUntilCaptureEnds() { ng27DeferredReconcile += 1 }
+final class SearchButtonStandin: UIView {
+    var onTap: (() -> Void)?
+    var isSelectedState = false
+    var configuredTitle: String?
+    var configuredBadge: String?
+    var tornDown = false
+}
+func NGSystemTabItemIsSearch(_ item: UITabBarItem, _ control: UIView, _ title: String?) -> Bool {
+    let raw = (title ?? item.title ?? item.accessibilityLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return raw == "搜索" || raw == "search"
+}
+func NGSystemTabCreateSearchButton(_ onTap: @escaping () -> Void) -> UIView {
+    let view = SearchButtonStandin()
+    view.onTap = onTap
+    return view
+}
+func NGSystemTabConfigureSearchButton(
+    _ button: UIView,
+    _ icon: UIImage?,
+    _ selectedIcon: UIImage?,
+    _ title: String?,
+    _ accessibilityLabel: String?,
+    _ badge: String?,
+    _ badgeColor: UIColor?,
+    _ selectedTint: UIColor,
+    _ unselectedTint: UIColor,
+    _ selected: Bool,
+    _ enabled: Bool,
+    _ dark: Bool,
+    _ overrideStyle: Style
+) {
+    guard let s = button as? SearchButtonStandin else { return }
+    s.isSelectedState = selected
+    s.configuredTitle = title
+    s.configuredBadge = badge
+    s.overrideUserInterfaceStyle = overrideStyle
+}
+func NGSystemTabTeardownSearchButton(_ button: UIView) {
+    if let s = button as? SearchButtonStandin {
+        s.tornDown = true
+        s.onTap = nil
+    }
+    button.removeFromSuperview()
+}
 func NGSystemTabNote(_ reason: String, _ bar: UITabBar?) {}
 func NGSystemTabIsCapturing() -> Bool { false }
 func NGSystemTabWatchBarLayer(_ bar: UITabBar, _ mask: CALayer) {}

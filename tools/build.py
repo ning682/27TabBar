@@ -15,11 +15,16 @@ import tarfile
 from stage import ROOT, VENDOR, stage
 
 PKG = 'com.ning.27tabbar'
-VERSION = '0.6.7'
+VERSION = '0.6.8'
 MIN_IOS = '16.0'
 NAME = 'TheseusSystemTabs'
+PREFS_NAME = '27TabBarPrefs'
 BUNDLE = NAME + 'Resources.bundle'
 DYNAMIC = 'Library/MobileSubstrate/DynamicLibraries'
+PREFS_BUNDLES = 'Library/PreferenceBundles/' + PREFS_NAME + '.bundle'
+PREFS_LOADER = 'Library/PreferenceLoader/Preferences'
+LIBSANDY = 'Library/libSandy'
+SNAPSHOT_PATH = '/var/mobile/Library/Accessibility/com.ning.27tabbar.plist'
 SDK_TOOL = ['xcrun', '--sdk', 'iphoneos']
 
 
@@ -93,24 +98,51 @@ def ar_pack(entries):
     return bytes(output)
 
 
-def make_deb(dylib, metal, arch):
+def make_libsandy_profile(roothide):
+    target_path = ('/rootfs' if roothide else '') + SNAPSHOT_PATH
+    profile = {
+        'AllowedProcesses': ['*'],
+        'Extensions': [
+            {
+                'type': 'file',
+                'extension_class': 'com.apple.app-sandbox.read',
+                'path': target_path,
+            }
+        ],
+    }
+    return plistlib.dumps(profile)
+
+
+def make_deb(dylib, metal, prefs_bin, arch):
     roothide = arch == 'arm64e'
     package_arch = 'iphoneos-' + arch
-    base = ('' if roothide else 'var/jb/') + DYNAMIC
+    root_prefix = '' if roothide else 'var/jb/'
+    base = root_prefix + DYNAMIC
+    prefs_dir = root_prefix + PREFS_BUNDLES
+    loader_dir = root_prefix + PREFS_LOADER
+    sandy_dir = root_prefix + LIBSANDY
     info = {'CFBundleIdentifier': PKG + '.resources', 'CFBundleName': NAME + 'Resources',
             'CFBundlePackageType': 'BNDL', 'CFBundleVersion': VERSION, 'MinimumOSVersion': MIN_IOS}
     filter_plist = plistlib.dumps({'Filter': {'Bundles': ['com.apple.UIKit']}})
-    payload = {base+'/'+NAME+'.dylib': (dylib, 0o755), base+'/'+NAME+'.plist': (filter_plist, 0o644),
-               base+'/'+BUNDLE+'/default.metallib': (metal, 0o644),
-               base+'/'+BUNDLE+'/Info.plist': (plistlib.dumps(info), 0o644)}
+    payload = {
+        base+'/'+NAME+'.dylib': (dylib, 0o755),
+        base+'/'+NAME+'.plist': (filter_plist, 0o644),
+        base+'/'+BUNDLE+'/default.metallib': (metal, 0o644),
+        base+'/'+BUNDLE+'/Info.plist': (plistlib.dumps(info), 0o644),
+        prefs_dir+'/'+PREFS_NAME: (prefs_bin, 0o755),
+        prefs_dir+'/Info.plist': ((ROOT/'Prefs/Resources/Info.plist').read_bytes(), 0o644),
+        prefs_dir+'/Root.plist': ((ROOT/'Prefs/Resources/Root.plist').read_bytes(), 0o644),
+        loader_dir+'/27TabBar.plist': ((ROOT/'Prefs/entry.plist').read_bytes(), 0o644),
+        sandy_dir+'/27TabBar_ReadConfig.plist': (make_libsandy_profile(roothide), 0o644),
+    }
     for notice in ('LICENSE', 'NOTICE'):
         payload[base+'/'+BUNDLE+'/'+notice] = ((VENDOR/notice).read_bytes(), 0o644)
     size = (sum(len(data) for data, _ in payload.values()) + 1023) // 1024
     control = (f'Package: {PKG}\nName: 27TabBar\nVersion: {VERSION}\nArchitecture: {package_arch}\n'
-               f'Depends: firmware (>= {MIN_IOS}), mobilesubstrate\nSection: Tweaks\n'
+               f'Depends: firmware (>= {MIN_IOS}), mobilesubstrate, preferenceloader, com.opa334.libsandy\nSection: Tweaks\n'
                'Conflicts: com.ning.theseussystemtabs\nReplaces: com.ning.theseussystemtabs\n'
                f'Maintainer: Ning\nAuthor: Ning\nInstalled-Size: {size}\n'
-               'Description: 为标准 UIKit 标签栏接入 Theseus 浮动玻璃与拖动透镜。\n').encode()
+               'Description: 为标准 UIKit 标签栏接入 Theseus 浮动玻璃与拖动透镜，支持独立搜索与底栏自适应宽度。\n').encode()
     return ar_pack([('debian-binary', b'2.0\n'), ('control.tar.gz', tar_gz({'control': (control, 0o644)})),
                     ('data.tar.gz', tar_gz(payload))]), payload
 
@@ -137,6 +169,26 @@ def signed_macho(data, arch, install_name):
         p += length
     assert p == 32 + size and seen == {'ios16', 'id', 'sign'}, seen
     assert b'NGSystemTabsBridge' in data and b'TheseusTabBar' in data
+
+
+def signed_prefs_bundle(data, arch):
+    magic, cpu, subtype, kind, count, size, _, _ = struct.unpack_from('<8I', data)
+    assert magic == 0xFEEDFACF and cpu == 0x0100000C and kind == 8
+    assert subtype == (0x80000002 if arch == 'arm64e' else 0), hex(subtype)
+    p, seen = 32, set()
+    for _ in range(count):
+        cmd, length = struct.unpack_from('<2I', data, p)
+        assert 8 <= length <= 32 + size - p
+        if cmd == 0x32:
+            assert struct.unpack_from('<2I', data, p + 8) == (2, 16 << 16)
+            seen.add('ios16')
+        if cmd == 0x1D:
+            offset, n = struct.unpack_from('<2I', data, p+8)
+            assert offset + n <= len(data) and data[offset:offset+4] == b'\xfa\xde\x0c\xc0'
+            seen.add('sign')
+        p += length
+    assert p == 32 + size and seen == {'ios16', 'sign'}, seen
+    assert b'NG27TabBarPrefsController' in data
 
 
 def verify_deb(path, expected, arch, install_name, directory):
@@ -169,6 +221,11 @@ def verify_deb(path, expected, arch, install_name, directory):
                 verified = directory/'verified.dylib'
                 verified.write_bytes(content)
                 run('codesign','--verify','--strict','--verbose=2',verified)
+            if entry.name.endswith('/' + PREFS_NAME):
+                signed_prefs_bundle(content, arch)
+                verified = directory/'verified_prefs'
+                verified.write_bytes(content)
+                run('codesign','--verify','--strict','--verbose=2',verified)
             if entry.name.endswith('.metallib'):
                 assert len(content) > 8192 and content.startswith(b'MTLB')
     return {'package': path.name, 'architecture': 'iphoneos-'+arch, 'size': len(b),
@@ -185,22 +242,31 @@ def build(arch, sdk):
     target = f'{arch}-apple-ios{MIN_IOS}'
     prefix = '@loader_path/.jbroot/' if arch == 'arm64e' else '/var/jb/'
     install_name = prefix + DYNAMIC + '/' + NAME + '.dylib'
-    host, dylib = out/'Host.o', out/(NAME+'.dylib')
+    host, runtime_obj, dylib = out/'Host.o', out/'TabBarRuntime.o', out/(NAME+'.dylib')
     run(*SDK_TOOL, 'clang', '-target', target, '-isysroot', sdk, '-O2', '-fobjc-arc', '-fblocks',
         '-Wall', '-Wextra', '-Werror', '-c', ROOT/'Sources/Host.m', '-o', host)
+    run(*SDK_TOOL, 'clang', '-target', target, '-isysroot', sdk, '-O2', '-fobjc-arc', '-fblocks',
+        '-Wall', '-Wextra', '-Werror', '-c', ROOT/'Sources/TabBarRuntime.m', '-o', runtime_obj)
     frameworks = [arg for n in ('UIKit','Foundation','Metal','MetalKit','QuartzCore','IOSurface','Accelerate','CoreGraphics') for arg in ('-framework',n)]
     run(*SDK_TOOL, 'swiftc', '-target', target, '-sdk', sdk, '-swift-version', '5', '-parse-as-library',
         '-O', '-whole-module-optimization', '-emit-library', '-module-name', NAME,
         '-module-cache-path', out/'ModuleCache', '-import-objc-header', ROOT/'Sources/Host.h',
-        *sorted(staged.glob('*.swift')), *sorted((ROOT/'Sources').glob('*.swift')), host, *frameworks,
+        *sorted(staged.glob('*.swift')), *sorted((ROOT/'Sources').glob('*.swift')), host, runtime_obj, *frameworks,
         '-Xlinker', '-install_name', '-Xlinker', install_name, '-o', dylib)
+    prefs_obj, prefs_bin = out/'NG27TabBarPrefsController.o', out/PREFS_NAME
+    run(*SDK_TOOL, 'clang', '-target', target, '-isysroot', sdk, '-O2', '-fPIC', '-fobjc-arc', '-fblocks',
+        '-Wall', '-Wextra', '-Werror', '-c', ROOT/'Prefs/NG27TabBarPrefsController.m', '-o', prefs_obj)
+    run(*SDK_TOOL, 'clang', '-target', target, '-isysroot', sdk, '-bundle', '-Wl,-undefined,error',
+        '-F', ROOT/'Prefs/Stubs', '-framework', 'Preferences', '-framework', 'Foundation', '-framework', 'UIKit',
+        prefs_obj, '-o', prefs_bin)
     shader = VENDOR/'Sources/Theseus/Shaders/TheseusShaders.metal'
     air, metal = out/'Theseus.air', out/'default.metallib'
     run(*SDK_TOOL, 'metal', '-target', f'air64-apple-ios{MIN_IOS}', '-isysroot', sdk,
         '-std=ios-metal2.4', '-O2', '-c', shader, '-o', air)
     run(*SDK_TOOL, 'metallib', air, '-o', metal)
     run('codesign','--force','--sign','-','--timestamp=none',dylib)
-    packed, expected = make_deb(dylib.read_bytes(), metal.read_bytes(), arch)
+    run('codesign','--force','--sign','-','--timestamp=none',prefs_bin)
+    packed, expected = make_deb(dylib.read_bytes(), metal.read_bytes(), prefs_bin.read_bytes(), arch)
     name = f'{PKG}_{VERSION}_iphoneos-{arch}.deb'
     temp = out/name
     temp.write_bytes(packed)
