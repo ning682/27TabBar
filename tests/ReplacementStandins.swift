@@ -194,7 +194,9 @@ func NGSystemTabPreferredSelectedTint(_ bar: UITabBar, _ effectiveStyle: Style, 
     qqSelectedTintOverride ?? bar.tintColor
 }
 func NGSystemTabPreferredUnselectedTint(_ bar: UITabBar, _ effectiveStyle: Style) -> UIColor? {
-    qqUnselectedTintOverride ?? bar.unselectedItemTintColor
+    if let override = qqUnselectedTintOverride { return override }
+    if qqHostMode && effectiveStyle == .dark && bar.unselectedItemTintColor === UIColor.black { return nil }
+    return bar.unselectedItemTintColor
 }
 func NGSystemTabSyncSecondaryMask(_ bar: UITabBar, _ presented: Bool) { qqSecondaryMaskActive = presented && qqSecondaryHost != nil }
 func NGSystemTabControlSelected(_ control: UIView) -> Bool { (control as? UIControl)?.isSelected ?? false }
