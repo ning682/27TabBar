@@ -1424,7 +1424,7 @@ private struct TabData: Equatable {
     private static let states = NSMapTable<UITabBar, SystemTabsState>.weakToStrongObjects()
     private static let observed = NSHashTable<UITabBar>.weakObjects()
     private static var refreshGeneration: UInt64 = 0
-    private static let hostThemeNotifications: Set<Notification.Name> = Set(NGSystemTabHostThemeNotificationNames().map(Notification.Name.init))
+    private static let hostThemeNotifications: Set<Notification.Name> = Set(NGSystemTabHostThemeNotificationNames().map { Notification.Name($0) })
     private static let lifecycle: [NSObjectProtocol] = {
         let hostThemeSet = hostThemeNotifications
         return ([UIApplication.didBecomeActiveNotification,
