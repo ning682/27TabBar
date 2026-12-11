@@ -168,9 +168,15 @@ var qqTransitionState: Int = 0
 var qqSecondaryHidden = false
 var qqEffectiveStyleOverride: Style?
 var qqSecondaryMaskActive = false
+var qqThemeRevision: UInt = 0
+var qqHostThemeNotificationNames: [String] = []
+var qqSelectedTintOverride: UIColor?
+var qqUnselectedTintOverride: UIColor?
+var qqIconExtractions = 0
 func NGSystemTabIsQQHost() -> Bool { qqHostMode }
 func NGSystemTabBarIconForState(_ bar: UITabBar, _ control: UIView, _ index: Int, _ count: Int, _ selected: Bool) -> UIImage? {
-    NGSystemTabBarIconForTab(bar, control, index, count)
+    if qqHostMode { qqIconExtractions += 1 }
+    return NGSystemTabBarIconForTab(bar, control, index, count)
 }
 func NGSystemTabBadgeValue(_ bar: UITabBar, _ control: UIView, _ index: Int) -> String? {
     guard let items = bar.items, index >= 0, index < items.count else { return nil }
@@ -181,6 +187,15 @@ func NGSystemTabPreferredHostView(_ bar: UITabBar) -> UIView? { qqPreferredHost 
 func NGSystemTabTransitionState(_ bar: UITabBar) -> Int { qqTransitionState }
 func NGSystemTabSecondaryHidden(_ bar: UITabBar) -> Bool { qqSecondaryHidden }
 func NGSystemTabEffectiveStyle(_ bar: UITabBar, _ baseStyle: Style) -> Style { qqEffectiveStyleOverride ?? baseStyle }
+func NGSystemTabQQThemeRevision() -> UInt { qqThemeRevision }
+func NGSystemTabBumpQQThemeRevision() { qqThemeRevision &+= 1 }
+func NGSystemTabHostThemeNotificationNames() -> [String] { qqHostThemeNotificationNames }
+func NGSystemTabPreferredSelectedTint(_ bar: UITabBar, _ effectiveStyle: Style, _ selectedControl: UIView?) -> UIColor {
+    qqSelectedTintOverride ?? bar.tintColor
+}
+func NGSystemTabPreferredUnselectedTint(_ bar: UITabBar, _ effectiveStyle: Style) -> UIColor? {
+    qqUnselectedTintOverride ?? bar.unselectedItemTintColor
+}
 func NGSystemTabSyncSecondaryMask(_ bar: UITabBar, _ presented: Bool) { qqSecondaryMaskActive = presented && qqSecondaryHost != nil }
 func NGSystemTabControlSelected(_ control: UIView) -> Bool { (control as? UIControl)?.isSelected ?? false }
 func NGSystemTabControlEnabled(_ control: UIView) -> Bool { (control as? UIControl)?.isEnabled ?? true }
@@ -211,6 +226,7 @@ func NG27TBDeferUntilCaptureEnds() { ng27DeferredReconcile += 1 }
 final class SearchButtonStandin: UIView {
     var onTap: (() -> Void)?
     var isSelectedState = false
+    var isDarkState = false
     var configuredTitle: String?
     var configuredBadge: String?
     var tornDown = false
@@ -241,6 +257,7 @@ func NGSystemTabConfigureSearchButton(
 ) {
     guard let s = button as? SearchButtonStandin else { return }
     s.isSelectedState = selected
+    s.isDarkState = dark
     s.configuredTitle = title
     s.configuredBadge = badge
     s.overrideUserInterfaceStyle = overrideStyle

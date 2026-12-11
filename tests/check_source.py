@@ -20,7 +20,7 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.8'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.9'
     for file in [*ROOT.glob('tools/*.py'), *ROOT.glob('tests/*.py')]:
         ast.parse(file.read_text(), filename=str(file))
     host_src = (ROOT/'Sources/Host.m').read_text()
@@ -29,6 +29,13 @@ def check():
                      'NGSystemTabSecondaryHostView', 'NGSystemTabSecondaryHidden',
                      'NGSystemTabPreferredHostView', 'NGSystemTabTransitionState',
                      'NGSystemTabEffectiveStyle', 'NGSystemTabSyncSecondaryMask',
+                     'NGSystemTabQQThemeRevision', 'NGSystemTabBumpQQThemeRevision',
+                     'NGSystemTabHostThemeNotificationNames',
+                     'NGSystemTabPreferredSelectedTint', 'NGSystemTabPreferredUnselectedTint',
+                     'NGQQQueryManagersDarkState', 'NGQQInspectVisualDarkState',
+                     'NGTabBarTraitCollectionDidChange', 'NGQQSkinTraitCollectionDidChange',
+                     'NGQQSkinUpdateTitleColor', 'NGQQSkinHandleBgEffect',
+                     'NGQQSkinChangeTabStyle', 'NGQQToolBarHandleThemeChanged',
                      'NGInstallQQHooks', 'ngMakeLiveSnapshotView', 'NGWakeBarForHost',
                      'wakeTransition:', 'NGQQNavWillShow', 'NGQQNavDidShow', 'NGFrame',
                      'NGQQTBCSetSelectedIndex', 'NGQQTBCSetSelectedVC',
@@ -46,6 +53,8 @@ def check():
     assert 'max(308, (barWidth * 0.80).rounded())' in bridge
     assert 'searchOverlayViewForBar:' in bridge and 'searchOverlayForHitTest:' in bridge
     assert 'NG27TBIsEnabled()' in bridge and 'NG27TBStandaloneSearchEnabled()' in bridge and 'NG27TBAdaptiveWidthEnabled()' in bridge
+    assert 'ngEffectiveIsDark' in bridge and 'NGSystemTabQQThemeRevision' in bridge
+    assert 'hostThemeNotifications' in bridge and 'NGSystemTabPreferredSelectedTint' in bridge
     # Pure system native PreferenceLoader settings checks (zero custom drawing).
     root_plist = plistlib.loads((ROOT/'Prefs/Resources/Root.plist').read_bytes())
     assert root_plist.get('title') == '27TabBar'

@@ -65,6 +65,12 @@ private struct NGTabBarAdaptiveLayout {
     }
 }
 
+@MainActor private func ngEffectiveIsDark(for bar: UITabBar) -> Bool {
+    let resolved = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
+    if resolved != .unspecified { return resolved == .dark }
+    return bar.traitCollection.userInterfaceStyle == .dark
+}
+
 private struct TabData: Equatable {
     let identity: ObjectIdentifier
     let title: String?
@@ -79,7 +85,7 @@ private struct TabData: Equatable {
 
     @MainActor init(_ item: UITabBarItem, _ control: UIView, in bar: UITabBar, index: Int, count: Int, selected: Bool, previous: TabData?) {
         identity = ObjectIdentifier(item)
-        let dark = bar.traitCollection.userInterfaceStyle == .dark
+        let dark = ngEffectiveIsDark(for: bar)
         isDark = dark
         let prev = previous?.isDark == dark ? previous : nil
         // Keep only metadata from this exact item if UIKit is rebuilding its button.
@@ -170,6 +176,7 @@ private struct TabData: Equatable {
     private var lastPeriodicTint: UIColor?
     private var lastPeriodicUnselectedTint: UIColor?
     private var lastPeriodicDark = false
+    private var lastPeriodicQQThemeRevision: UInt = 0
     private var lastPeriodicItemSnapshot: [(id: ObjectIdentifier, title: String?, badge: String?, badgeColor: UIColor?, accessibility: String?, enabled: Bool, image: ObjectIdentifier?, selectedImage: ObjectIdentifier?)] = []
 
     init(_ bar: UITabBar) {
@@ -827,7 +834,8 @@ private struct TabData: Equatable {
         lastPeriodicSelected = bar.selectedItem.map(ObjectIdentifier.init)
         lastPeriodicTint = bar.tintColor
         lastPeriodicUnselectedTint = bar.unselectedItemTintColor
-        lastPeriodicDark = bar.traitCollection.userInterfaceStyle == .dark
+        lastPeriodicDark = ngEffectiveIsDark(for: bar)
+        lastPeriodicQQThemeRevision = NGSystemTabQQThemeRevision()
         lastPeriodicItemSnapshot = (bar.items ?? []).map {
             (ObjectIdentifier($0), $0.title, $0.badgeValue, $0.badgeColor, $0.accessibilityLabel, $0.isEnabled,
              $0.image.map(ObjectIdentifier.init), $0.selectedImage.map(ObjectIdentifier.init))
@@ -897,7 +905,8 @@ private struct TabData: Equatable {
            bar.isCustomizing != lastPeriodicCustomizing ||
            bar.isUserInteractionEnabled != lastPeriodicUserInteraction { return true }
         if bar.tintColor !== lastPeriodicTint || bar.unselectedItemTintColor !== lastPeriodicUnselectedTint { return true }
-        if (bar.traitCollection.userInterfaceStyle == .dark) != lastPeriodicDark { return true }
+        if ngEffectiveIsDark(for: bar) != lastPeriodicDark { return true }
+        if NGSystemTabQQThemeRevision() != lastPeriodicQQThemeRevision { return true }
         if glass.overrideUserInterfaceStyle != NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle) { return true }
         if glass.effectiveUserInterfaceLayoutDirection != bar.effectiveUserInterfaceLayoutDirection { return true }
         if bar.selectedItem.map(ObjectIdentifier.init) != lastPeriodicSelected { return true }
@@ -1227,11 +1236,25 @@ private struct TabData: Equatable {
             glass.semanticContentAttribute = bar.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
         }
         syncAppearance(from: bar)
-        let selectedTint: UIColor = ngIsWeChatHost
-            ? (bar.traitCollection.userInterfaceStyle == .dark ? .white : .black)
-            : bar.tintColor
+        let effectiveStyle = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
+        let selectedControl: UIView? = {
+            guard NGSystemTabIsQQHost(), let controls = NGSystemTabControls(bar, bar.items?.count ?? 0),
+                  index >= 0, index < controls.count else { return nil }
+            return controls[index]
+        }()
+        let selectedTint: UIColor
+        if ngIsWeChatHost {
+            selectedTint = bar.traitCollection.userInterfaceStyle == .dark ? .white : .black
+        } else if NGSystemTabIsQQHost() {
+            selectedTint = NGSystemTabPreferredSelectedTint(bar, effectiveStyle, selectedControl)
+        } else {
+            selectedTint = bar.tintColor
+        }
         if glass.selectedTintColor != selectedTint { glass.selectedTintColor = selectedTint }
-        let unselected = bar.unselectedItemTintColor ?? TheseusTabBar.nativeUnselectedTint
+        let preferredUnselected = NGSystemTabIsQQHost()
+            ? NGSystemTabPreferredUnselectedTint(bar, effectiveStyle)
+            : bar.unselectedItemTintColor
+        let unselected = preferredUnselected ?? TheseusTabBar.nativeUnselectedTint
         if glass.unselectedTintColor != unselected { glass.unselectedTintColor = unselected }
 
         let mainTabs: [TabData]
@@ -1264,8 +1287,7 @@ private struct TabData: Equatable {
         let searchSelected = (searchNativeIndex != nil && index == searchNativeIndex!)
         if let searchTab, let sFrame = searchFrame, !sFrame.isEmpty {
             let btn = ensureSearchButtonMounted(in: hostParent)
-            let effectiveStyle = NGSystemTabEffectiveStyle(bar, bar.overrideUserInterfaceStyle)
-            let isDark = effectiveStyle == .dark || (effectiveStyle == .unspecified && bar.traitCollection.userInterfaceStyle == .dark)
+            let isDark = ngEffectiveIsDark(for: bar)
             NGSystemTabConfigureSearchButton(
                 btn,
                 searchTab.icon,
@@ -1402,34 +1424,40 @@ private struct TabData: Equatable {
     private static let states = NSMapTable<UITabBar, SystemTabsState>.weakToStrongObjects()
     private static let observed = NSHashTable<UITabBar>.weakObjects()
     private static var refreshGeneration: UInt64 = 0
-    private static let lifecycle: [NSObjectProtocol] = [UIApplication.didBecomeActiveNotification,
-        UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataDidBecomeAvailableNotification,
-        UIAccessibility.voiceOverStatusDidChangeNotification,
-        UIAccessibility.reduceTransparencyStatusDidChangeNotification].map { name in
-        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
-            let isBackground = note.name == UIApplication.didEnterBackgroundNotification
-            let isForeground = note.name == UIApplication.didBecomeActiveNotification
-                || note.name == UIApplication.protectedDataDidBecomeAvailableNotification
-            MainActor.assumeIsolated {
-                let generation = refreshGeneration
-                DispatchQueue.main.async {
-                    guard generation == refreshGeneration else { return }
-                    guard NG27TBIsEnabled() else { return }
-                    guard !NGSystemTabIsCapturing() else { NG27TBDeferUntilCaptureEnds(); return }
-                    if isBackground {
-                        let owned = states.objectEnumerator()?.allObjects as? [SystemTabsState] ?? []
-                        for state in owned { state.pauseForBackground() }
-                        return
+    private static let hostThemeNotifications: Set<Notification.Name> = Set(NGSystemTabHostThemeNotificationNames().map(Notification.Name.init))
+    private static let lifecycle: [NSObjectProtocol] = {
+        let hostThemeSet = hostThemeNotifications
+        return ([UIApplication.didBecomeActiveNotification,
+            UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataDidBecomeAvailableNotification,
+            UIAccessibility.voiceOverStatusDidChangeNotification,
+            UIAccessibility.reduceTransparencyStatusDidChangeNotification] + Array(hostThemeSet)).map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
+                let isBackground = note.name == UIApplication.didEnterBackgroundNotification
+                let isForeground = note.name == UIApplication.didBecomeActiveNotification
+                    || note.name == UIApplication.protectedDataDidBecomeAvailableNotification
+                let isHostTheme = hostThemeSet.contains(note.name)
+                MainActor.assumeIsolated {
+                    let generation = refreshGeneration
+                    if isHostTheme { NGSystemTabBumpQQThemeRevision() }
+                    DispatchQueue.main.async {
+                        guard generation == refreshGeneration else { return }
+                        guard NG27TBIsEnabled() else { return }
+                        guard !NGSystemTabIsCapturing() else { NG27TBDeferUntilCaptureEnds(); return }
+                        if isBackground {
+                            let owned = states.objectEnumerator()?.allObjects as? [SystemTabsState] ?? []
+                            for state in owned { state.pauseForBackground() }
+                            return
+                        }
+                        if isForeground {
+                            let owned = states.objectEnumerator()?.allObjects as? [SystemTabsState] ?? []
+                            for state in owned { state.resumeFromBackground() }
+                        }
+                        for bar in observed.allObjects.prefix(128) { update(bar) }
                     }
-                    if isForeground {
-                        let owned = states.objectEnumerator()?.allObjects as? [SystemTabsState] ?? []
-                        for state in owned { state.resumeFromBackground() }
-                    }
-                    for bar in observed.allObjects.prefix(128) { update(bar) }
                 }
             }
         }
-    }
+    }()
 
     @objc(wakePresentation:) static func wakePresentation(_ bar: UITabBar) {
         guard Thread.isMainThread, NG27TBIsEnabled(), !NGSystemTabIsCapturing() else { return }

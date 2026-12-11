@@ -139,7 +139,28 @@ qqSecondaryHidden = true
 SystemTabsBridge.update(bar)
 precondition(glass.isHidden)
 qqSecondaryHidden = false
+qqEffectiveStyleOverride = .light
+bar.traitCollection.userInterfaceStyle = .dark
+SystemTabsBridge.update(bar)
+precondition(!glass.isHidden && glass.overrideUserInterfaceStyle == .light)
+qqEffectiveStyleOverride = .dark
+bar.traitCollection.userInterfaceStyle = .light
+SystemTabsBridge.update(bar)
+precondition(glass.overrideUserInterfaceStyle == .dark)
+let beforeRevExtract = qqIconExtractions
+NGSystemTabBumpQQThemeRevision()
+SystemTabsBridge.update(bar)
+precondition(qqIconExtractions > beforeRevExtract)
+let customQQSelected = UIColor()
+qqSelectedTintOverride = customQQSelected
+qqUnselectedTintOverride = nil
+bar.unselectedItemTintColor = UIColor.black
+SystemTabsBridge.update(bar)
+precondition(glass.selectedTintColor === customQQSelected && glass.unselectedTintColor === TheseusTabBar.nativeUnselectedTint)
+qqSelectedTintOverride = nil
+bar.unselectedItemTintColor = nil
 qqEffectiveStyleOverride = nil
+bar.traitCollection.userInterfaceStyle = .light
 SystemTabsBridge.update(bar)
 precondition(!glass.isHidden && glass.overrideUserInterfaceStyle == .unspecified)
 SystemTabsBridge.wakeTransition(bar, duration: 0.5)

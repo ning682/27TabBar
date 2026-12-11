@@ -149,6 +149,20 @@ static UIViewController *NGQQNavPopAnimated(UINavigationController *nav, SEL cmd
 static NSArray<UIViewController *> *NGQQNavPopToRootAnimated(UINavigationController *nav, SEL cmd, BOOL animated);
 static NSArray<UIViewController *> *NGQQNavPopToVCAnimated(UINavigationController *nav, SEL cmd, UIViewController *vc, BOOL animated);
 static void NGQQNavDismissDidEnd(UINavigationController *nav, SEL cmd, BOOL finished, BOOL cancelled);
+static BOOL NGQQCallZeroArgBoolMethod(id obj, SEL sel, BOOL *outVal);
+static id NGQQCallZeroArgObjectMethod(id obj, SEL sel);
+static BOOL NGQQCallZeroArgULongMethod(id obj, SEL sel, unsigned long long *outVal);
+static NSInteger NGQQQueryManagersDarkState(void);
+static BOOL NGColorRelativeLuminance(UIColor *color, UITraitCollection *traits, CGFloat *outChroma, CGFloat *outLuma);
+static NSInteger NGQQInspectVisualDarkState(UITabBar *bar, UIView * _Nullable skin);
+static void NGScheduleQQThemeFollowUps(UITabBar *bar);
+static void NGTabBarTraitCollectionDidChange(UITabBar *bar, SEL cmd, UITraitCollection *prev);
+static void NGQQSkinTraitCollectionDidChange(UIView *skin, SEL cmd, UITraitCollection *prev);
+static void NGQQSkinUpdateTitleColor(UIView *skin, SEL cmd, id button, BOOL isDarkTabBar);
+static void NGQQSkinHandleBgEffect(UIView *skin, SEL cmd, BOOL isDark);
+static void NGQQSkinChangeTabStyle(UIView *skin, SEL cmd);
+static void NGQQSkinUpdateBgNeedChange(UIView *skin, SEL cmd, BOOL need);
+static void NGQQToolBarHandleThemeChanged(UIView *root, SEL cmd, id note);
 static void NGInstallQQHooks(void);
 static void NGInstallAll(void);
 
@@ -270,6 +284,10 @@ BOOL NGSystemTabIsQQHost(void) {
 
 static char NGQQSkinBarAssocKey;
 static char NGQQSkinDarkStyleAssocKey;
+static char NGQQSkinEffectDarkAssocKey;
+static char NGQQSkinTitleDarkAssocKey;
+static _Atomic(NSUInteger) NGQQThemeRevisionAtomic = ATOMIC_VAR_INIT(0);
+static NSUInteger NGQQThemeFollowUpGen = 0;
 static _Atomic(void *) NGQQSkinLayerPtrAtomic = ATOMIC_VAR_INIT(NULL);
 static __weak CALayer *NGQQSkinWatchedLayer;
 static CALayer *NGQQSkinMaskLayer;
@@ -912,6 +930,7 @@ static UIImage *NGQQExtractButtonIcon(UIView *control, BOOL selected, CGFloat sc
     if (@available(iOS 13.0, *)) {
         if (img.symbolImage) return img;
     }
+    if (img.renderingMode == UIImageRenderingModeAlwaysTemplate) return img;
     return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
@@ -1070,14 +1089,337 @@ BOOL NGSystemTabSecondaryHidden(UITabBar *bar) {
     return opacity <= 0.01;
 }
 
+static BOOL NGQQCallZeroArgBoolMethod(id obj, SEL sel, BOOL *outVal) {
+    if (!obj || !sel || ![obj respondsToSelector:sel]) return NO;
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
+    if (!m || method_getNumberOfArguments(m) != 2) return NO;
+    char ret[16] = {0};
+    method_getReturnType(m, ret, sizeof(ret));
+    if (ret[0] != 'B' && ret[0] != 'c') return NO;
+    if (outVal) *outVal = ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
+    return YES;
+}
+
+static id NGQQCallZeroArgObjectMethod(id obj, SEL sel) {
+    if (!obj || !sel || ![obj respondsToSelector:sel]) return nil;
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
+    if (!m || method_getNumberOfArguments(m) != 2) return nil;
+    char ret[16] = {0};
+    method_getReturnType(m, ret, sizeof(ret));
+    if (ret[0] != '@') return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
+}
+
+static BOOL NGQQCallZeroArgULongMethod(id obj, SEL sel, unsigned long long *outVal) {
+    if (!obj || !sel || ![obj respondsToSelector:sel]) return NO;
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
+    if (!m || method_getNumberOfArguments(m) != 2) return NO;
+    char ret[16] = {0};
+    method_getReturnType(m, ret, sizeof(ret));
+    switch (ret[0]) {
+        case 'Q':
+            if (outVal) *outVal = ((unsigned long long (*)(id, SEL))objc_msgSend)(obj, sel);
+            return YES;
+        case 'L':
+            if (outVal) *outVal = (unsigned long long)((unsigned long (*)(id, SEL))objc_msgSend)(obj, sel);
+            return YES;
+        case 'I':
+            if (outVal) *outVal = (unsigned long long)((unsigned int (*)(id, SEL))objc_msgSend)(obj, sel);
+            return YES;
+        case 'q':
+            if (outVal) *outVal = (unsigned long long)((long long (*)(id, SEL))objc_msgSend)(obj, sel);
+            return YES;
+        case 'l':
+            if (outVal) *outVal = (unsigned long long)((long (*)(id, SEL))objc_msgSend)(obj, sel);
+            return YES;
+        case 'i':
+            if (outVal) *outVal = (unsigned long long)((int (*)(id, SEL))objc_msgSend)(obj, sel);
+            return YES;
+        default:
+            return NO;
+    }
+}
+
+static NSInteger NGQQQueryManagersDarkState(void) {
+    BOOL answered = NO;
+    BOOL val = NO;
+
+    Class tmCls = NSClassFromString(@"QQThemeManager");
+    id tm = NGQQCallZeroArgObjectMethod(tmCls, NSSelectorFromString(@"getInstance"));
+    if (tm) {
+        static const char *const kDarkSelectors[] = {
+            "isNightSwitchOn",
+            "isNightModeThemeEnabled",
+            "isCommonNightModeThemeEnabled",
+            "isConciseNightModeThemeEnabled",
+        };
+        for (size_t i = 0; i < sizeof(kDarkSelectors) / sizeof(kDarkSelectors[0]); ++i) {
+            SEL s = NSSelectorFromString([NSString stringWithUTF8String:kDarkSelectors[i]]);
+            if (NGQQCallZeroArgBoolMethod(tm, s, &val)) {
+                answered = YES;
+                if (val) return 1;
+            }
+        }
+        unsigned long long tid = 0;
+        if (NGQQCallZeroArgULongMethod(tm, NSSelectorFromString(@"currThemeId"), &tid) && tid > 0) {
+            SEL nightTidSel = NSSelectorFromString(@"isNightThemeId:");
+            if (nightTidSel && [tm respondsToSelector:nightTidSel]) {
+                Method m = class_getInstanceMethod(object_getClass(tm), nightTidSel);
+                if (m && method_getNumberOfArguments(m) == 3) {
+                    char ret[16] = {0}, a0[16] = {0};
+                    method_getReturnType(m, ret, sizeof(ret));
+                    method_getArgumentType(m, 2, a0, sizeof(a0));
+                    if ((ret[0] == 'B' || ret[0] == 'c') && (a0[0] == 'I' || a0[0] == 'i' || a0[0] == 'Q' || a0[0] == 'q')) {
+                        BOOL isNightTid = (a0[0] == 'Q' || a0[0] == 'q')
+                            ? ((BOOL (*)(id, SEL, unsigned long long))objc_msgSend)(tm, nightTidSel, tid)
+                            : ((BOOL (*)(id, SEL, unsigned int))objc_msgSend)(tm, nightTidSel, (unsigned int)tid);
+                        answered = YES;
+                        if (isNightTid) return 1;
+                    }
+                }
+            }
+        }
+    }
+
+    Class quiCls = NSClassFromString(@"QUIThemeManager");
+    id qui = NGQQCallZeroArgObjectMethod(quiCls, NSSelectorFromString(@"sharedInstance"));
+    if (qui) {
+        unsigned long long tid = 0;
+        if (NGQQCallZeroArgULongMethod(qui, NSSelectorFromString(@"curThemeID"), &tid)) {
+            SEL themeSel = NSSelectorFromString(@"themeWithThemeID:");
+            if (themeSel && [qui respondsToSelector:themeSel]) {
+                Method m = class_getInstanceMethod(object_getClass(qui), themeSel);
+                if (m && method_getNumberOfArguments(m) == 3) {
+                    char ret[16] = {0}, a0[16] = {0};
+                    method_getReturnType(m, ret, sizeof(ret));
+                    method_getArgumentType(m, 2, a0, sizeof(a0));
+                    if (ret[0] == '@' && (a0[0] == 'Q' || a0[0] == 'L' || a0[0] == 'I' || a0[0] == 'q')) {
+                        id theme = ((id (*)(id, SEL, unsigned long long))objc_msgSend)(qui, themeSel, tid);
+                        if (theme && NGQQCallZeroArgBoolMethod(theme, NSSelectorFromString(@"isDarkTheme"), &val)) {
+                            answered = YES;
+                            if (val) return 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Class procCls = NSClassFromString(@"QQThemeDayNightProcessor");
+    id proc = NGQQCallZeroArgObjectMethod(procCls, NSSelectorFromString(@"sharedInstance"));
+    if (proc && NGQQCallZeroArgBoolMethod(proc, NSSelectorFromString(@"isNightSwitchOn"), &val)) {
+        answered = YES;
+        if (val) return 1;
+    }
+
+    Class gproCls = NSClassFromString(@"QQGProNightModeUtil");
+    if (gproCls && NGQQCallZeroArgBoolMethod(gproCls, NSSelectorFromString(@"isNightMode"), &val)) {
+        answered = YES;
+        if (val) return 1;
+    }
+
+    Class hippyCls = NSClassFromString(@"QQHippyNightModeThemeHelper");
+    if (hippyCls && NGQQCallZeroArgBoolMethod(hippyCls, NSSelectorFromString(@"isNightModeThemeEnabled"), &val)) {
+        answered = YES;
+        if (val) return 1;
+    }
+
+    return answered ? 0 : -1;
+}
+
+static BOOL NGColorRelativeLuminance(UIColor *color, UITraitCollection *traits, CGFloat *outChroma, CGFloat *outLuma) {
+    if (!color) return NO;
+    UIColor *resolved = color;
+    if (traits) {
+        if (@available(iOS 13.0, *)) {
+            resolved = [color resolvedColorWithTraitCollection:traits];
+        }
+    }
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![resolved getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if (![resolved getWhite:&w alpha:&a]) return NO;
+        r = g = b = w;
+    }
+    if (a < 0.15) return NO;
+    if (outChroma) {
+        CGFloat maxC = MAX(r, MAX(g, b));
+        CGFloat minC = MIN(r, MIN(g, b));
+        *outChroma = maxC - minC;
+    }
+    if (outLuma) {
+        *outLuma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    return YES;
+}
+
+static NSInteger NGQQInspectVisualDarkState(UITabBar *bar, UIView * _Nullable skin) {
+    NSInteger darkVotes = 0;
+    NSInteger lightVotes = 0;
+    UITraitCollection *traits = skin ? skin.traitCollection : bar.traitCollection;
+    NSArray<UIView *> *controls = NGQQTabControls(bar, (NSInteger)bar.items.count);
+    SEL tlSel = NSSelectorFromString(@"titleLabel");
+    for (UIView *ctrl in controls) {
+        if (NGSystemTabControlSelected(ctrl)) continue;
+        id tlObj = tlSel ? NGQQCallZeroArgObjectMethod(ctrl, tlSel) : nil;
+        if (![tlObj isKindOfClass:UILabel.class]) continue;
+        UILabel *tl = (UILabel *)tlObj;
+        if (tl.hidden || tl.alpha <= 0.01 || tl.text.length == 0) continue;
+        CGFloat luma = 0;
+        if (NGColorRelativeLuminance(tl.textColor, traits, NULL, &luma)) {
+            if (luma > 0.60) darkVotes++;
+            else if (luma < 0.40) lightVotes++;
+        }
+    }
+    if (darkVotes != lightVotes) return darkVotes > lightVotes ? 1 : 0;
+
+    if (skin) {
+        CGFloat luma = 0;
+        if (NGColorRelativeLuminance(skin.backgroundColor, traits, NULL, &luma)) {
+            if (luma < 0.35) return 1;
+            if (luma > 0.65) return 0;
+        }
+        Ivar bgIv = class_getInstanceVariable(object_getClass(skin), "_bgImageEffectView");
+        const char *enc = bgIv ? ivar_getTypeEncoding(bgIv) : NULL;
+        if (enc && enc[0] == '@') {
+            id bgEffect = object_getIvar(skin, bgIv);
+            if ([bgEffect isKindOfClass:UIView.class]) {
+                UIView *ev = (UIView *)bgEffect;
+                if (!ev.hidden && ev.alpha > 0.25 && NGColorRelativeLuminance(ev.backgroundColor, traits, NULL, &luma)) {
+                    if (luma < 0.35) return 1;
+                    if (luma > 0.65) return 0;
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+NSUInteger NGSystemTabQQThemeRevision(void) {
+    return atomic_load_explicit(&NGQQThemeRevisionAtomic, memory_order_acquire);
+}
+
+void NGSystemTabBumpQQThemeRevision(void) {
+    atomic_fetch_add_explicit(&NGQQThemeRevisionAtomic, 1, memory_order_acq_rel);
+}
+
+NSArray<NSString *> *NGSystemTabHostThemeNotificationNames(void) {
+    if (!NGSystemTabIsQQHost()) return @[];
+    static NSArray<NSString *> *cached;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableOrderedSet<NSString *> *names = [NSMutableOrderedSet orderedSetWithArray:@[
+            @"kQQThemeChangeNotification",
+            @"QQThemeChangeNotification",
+            @"QQThemeChangedNotification",
+            @"QUIThemeChangeNotification",
+            @"QQNightModeChangeNotification",
+            @"kQQNightModeChangeNotification",
+            @"QQSkinTabBarRefreshNotification",
+            @"kQQSkinTabBarRefreshNotification",
+        ]];
+        const char *const kClsNames[] = {
+            "QQTheme.QQThemeDayNightManager",
+            "_TtC7QQTheme22QQThemeDayNightManager",
+        };
+        const char *const kSelNames[] = {
+            "darkModeChangedNotification",
+            "followSystemChangedNotification",
+        };
+        for (size_t c = 0; c < sizeof(kClsNames) / sizeof(kClsNames[0]); ++c) {
+            Class dnCls = NSClassFromString([NSString stringWithUTF8String:kClsNames[c]]);
+            if (!dnCls) continue;
+            for (size_t s = 0; s < sizeof(kSelNames) / sizeof(kSelNames[0]); ++s) {
+                id val = NGQQCallZeroArgObjectMethod(dnCls, NSSelectorFromString([NSString stringWithUTF8String:kSelNames[s]]));
+                if ([val isKindOfClass:NSString.class] && [val length] > 0) {
+                    [names addObject:val];
+                }
+            }
+        }
+        cached = [names array];
+    });
+    return cached ?: @[];
+}
+
 UIUserInterfaceStyle NGSystemTabEffectiveStyle(UITabBar *bar, UIUserInterfaceStyle baseStyle) {
     if (!NGSystemTabIsQQHost() || !bar) return baseStyle;
     UIView *skin = NGFindQQSkinTabBar(bar);
     if (skin) {
-        NSNumber *darkStyle = objc_getAssociatedObject(skin, &NGQQSkinDarkStyleAssocKey);
-        if (darkStyle != nil && darkStyle.boolValue) return UIUserInterfaceStyleDark;
+        NSNumber *tabDark = objc_getAssociatedObject(skin, &NGQQSkinDarkStyleAssocKey);
+        if (tabDark != nil && tabDark.boolValue) return UIUserInterfaceStyleDark;
     }
+
+    NSInteger mgrDark = NGQQQueryManagersDarkState();
+    if (mgrDark == 1) return UIUserInterfaceStyleDark;
+
+    NSInteger skinDark = -1;
+    if (skin) {
+        NSNumber *effDark = objc_getAssociatedObject(skin, &NGQQSkinEffectDarkAssocKey);
+        NSNumber *titleDark = objc_getAssociatedObject(skin, &NGQQSkinTitleDarkAssocKey);
+        if ((effDark != nil && effDark.boolValue) || (titleDark != nil && titleDark.boolValue)) {
+            skinDark = 1;
+        } else if (effDark != nil || titleDark != nil) {
+            skinDark = 0;
+        }
+    }
+    if (skinDark == 1) return UIUserInterfaceStyleDark;
+
+    NSInteger visDark = NGQQInspectVisualDarkState(bar, skin);
+    if (mgrDark == 0) {
+        if (skinDark == -1 && visDark == 1) return UIUserInterfaceStyleDark;
+        return UIUserInterfaceStyleLight;
+    }
+    if (visDark == 1) return UIUserInterfaceStyleDark;
+    if (visDark == 0 || skinDark == 0) return UIUserInterfaceStyleLight;
+
+    if (baseStyle != UIUserInterfaceStyleUnspecified) return baseStyle;
+    UIUserInterfaceStyle barStyle = bar.traitCollection.userInterfaceStyle;
+    if (barStyle != UIUserInterfaceStyleUnspecified) return barStyle;
     return baseStyle;
+}
+
+UIColor *NGSystemTabPreferredSelectedTint(UITabBar *bar, UIUserInterfaceStyle effectiveStyle, UIView * _Nullable selectedControl) {
+    UIColor *fallback = bar.tintColor ?: UIColor.systemBlueColor;
+    if (!NGSystemTabIsQQHost() || !bar) return fallback;
+    BOOL isDark = (effectiveStyle == UIUserInterfaceStyleDark) ||
+        (effectiveStyle == UIUserInterfaceStyleUnspecified && bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UITraitCollection *traits = [UITraitCollection traitCollectionWithUserInterfaceStyle:
+        (isDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight)];
+
+    if (selectedControl) {
+        id tlObj = NGQQCallZeroArgObjectMethod(selectedControl, NSSelectorFromString(@"titleLabel"));
+        if ([tlObj isKindOfClass:UILabel.class]) {
+            UILabel *tl = (UILabel *)tlObj;
+            CGFloat chroma = 0, luma = 0;
+            if (!tl.hidden && tl.alpha > 0.01 && tl.textColor &&
+                NGColorRelativeLuminance(tl.textColor, traits, &chroma, &luma)) {
+                BOOL ok = isDark ? ((chroma > 0.18 && luma >= 0.15) || luma >= 0.45) : (luma <= 0.78);
+                if (ok) return [tl.textColor resolvedColorWithTraitCollection:traits];
+            }
+        }
+    }
+
+    CGFloat chroma = 0, luma = 0;
+    if (bar.tintColor && NGColorRelativeLuminance(bar.tintColor, traits, &chroma, &luma)) {
+        BOOL ok = isDark ? ((chroma > 0.18 && luma >= 0.15) || luma >= 0.45) : (luma <= 0.78);
+        if (ok) return [bar.tintColor resolvedColorWithTraitCollection:traits];
+    }
+    return isDark ? [UIColor.systemBlueColor resolvedColorWithTraitCollection:traits] : fallback;
+}
+
+UIColor * _Nullable NGSystemTabPreferredUnselectedTint(UITabBar *bar, UIUserInterfaceStyle effectiveStyle) {
+    if (!NGSystemTabIsQQHost() || !bar) return bar.unselectedItemTintColor;
+    UIColor *raw = bar.unselectedItemTintColor;
+    if (!raw) return nil;
+    BOOL isDark = (effectiveStyle == UIUserInterfaceStyleDark) ||
+        (effectiveStyle == UIUserInterfaceStyleUnspecified && bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UITraitCollection *traits = [UITraitCollection traitCollectionWithUserInterfaceStyle:
+        (isDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight)];
+    CGFloat luma = 0;
+    if (!NGColorRelativeLuminance(raw, traits, NULL, &luma)) return nil;
+    if (isDark && luma < 0.55) return nil;
+    if (!isDark && luma > 0.55) return nil;
+    return [raw resolvedColorWithTraitCollection:traits];
 }
 
 static char NGQQExtraSkinMaskKey;
@@ -2438,6 +2780,29 @@ static void NGUserInteraction(UITabBar *bar, SEL cmd, BOOL enabled) {
         [NGSystemTabsBridge wakePresentation:bar];
 }
 
+static void (*NGOrigTabBarTraitDidChange)(UITabBar *, SEL, UITraitCollection *);
+
+static void NGTabBarTraitCollectionDidChange(UITabBar *bar, SEL cmd, UITraitCollection *prev) {
+    if (NGOrigTabBarTraitDidChange) NGOrigTabBarTraitDidChange(bar, cmd, prev);
+    if (!pthread_main_np() || !NG27TBIsEnabled() || NGSystemTabIsCapturing() || !NGIsBaseBar(bar)) return;
+    BOOL appearanceChanged = NO;
+    if (@available(iOS 13.0, *)) {
+        appearanceChanged = [bar.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:prev];
+    } else {
+        appearanceChanged = (bar.traitCollection.userInterfaceStyle != prev.userInterfaceStyle);
+    }
+    if (appearanceChanged) {
+        if (NGSystemTabIsQQHost()) {
+            NGSystemTabBumpQQThemeRevision();
+            NGScheduleQQThemeFollowUps(bar);
+        }
+        [NGSystemTabsBridge update:bar];
+        if ([NGSystemTabsBridge hasPresentedOverlay:bar]) {
+            NGWakeBarForHost(bar, 0.35);
+        }
+    }
+}
+
 static void NGInstall(Class cls, SEL sel, IMP replacement, IMP *original, unsigned nargs) {
     Method method = class_getInstanceMethod(cls, sel);
     if (*original || !method || method_getNumberOfArguments(method) != nargs) return;
@@ -2679,6 +3044,12 @@ static void (*NGOrigQQSkinNotifyRefresh)(UIView *, SEL);
 static void (*NGOrigQQSkinNotifyTheme)(UIView *, SEL);
 static void (*NGOrigQQSkinNotifyHidden)(UIView *, SEL, id);
 static void (*NGOrigQQSkinNotifyHiddenPrivate)(UIView *, SEL, id);
+static void (*NGOrigQQSkinTraitDidChange)(UIView *, SEL, UITraitCollection *);
+static void (*NGOrigQQSkinUpdateTitleColor)(UIView *, SEL, id, BOOL);
+static void (*NGOrigQQSkinHandleBgEffect)(UIView *, SEL, BOOL);
+static void (*NGOrigQQSkinChangeTabStyle)(UIView *, SEL);
+static void (*NGOrigQQSkinUpdateBgNeedChange)(UIView *, SEL, BOOL);
+static void (*NGOrigQQToolBarHandleTheme)(UIView *, SEL, id);
 static void (*NGOrigQQSkinSetFrame)(UIView *, SEL, CGRect);
 static void (*NGOrigQQSkinSetCenter)(UIView *, SEL, CGPoint);
 static void (*NGOrigQQSkinSetTransform)(UIView *, SEL, CGAffineTransform);
@@ -2925,11 +3296,35 @@ static void NGQQSkinSetAlpha(UIView *skin, SEL cmd, CGFloat alpha) {
     }
 }
 
+static void NGScheduleQQThemeFollowUps(UITabBar *bar) {
+    if (!pthread_main_np() || !NGSystemTabIsQQHost() || !bar || !NG27TBIsEnabled()) return;
+    NSUInteger gen = ++NGQQThemeFollowUpGen;
+    __weak UITabBar *weakBar = bar;
+    static const double kDelays[] = {0.05, 0.25, 0.60};
+    for (size_t i = 0; i < sizeof(kDelays) / sizeof(kDelays[0]); ++i) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kDelays[i] * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (gen != NGQQThemeFollowUpGen) return;
+            UITabBar *strongBar = weakBar;
+            if (!NG27TBIsEnabled() || !strongBar || NGSystemTabIsCapturing()) return;
+            NGSystemTabBumpQQThemeRevision();
+            [NGSystemTabsBridge update:strongBar];
+            if ([NGSystemTabsBridge hasPresentedOverlay:strongBar]) {
+                [NGSystemTabsBridge wakeTransition:strongBar duration:0.25];
+            }
+        });
+    }
+}
+
 static void NGQQSkinRefreshIcon(UIView *skin, SEL cmd, BOOL flag, BOOL fontChange) {
     NGOrigQQSkinRefreshIcon(skin, cmd, flag, fontChange);
     if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        NGSystemTabBumpQQThemeRevision();
         UITabBar *bar = NGFindQQBarForSkin(skin);
-        if (bar) NGQQScheduleBarUpdate(bar, NO);
+        if (bar) {
+            [NGSystemTabsBridge update:bar];
+            NGScheduleQQThemeFollowUps(bar);
+        }
     }
 }
 
@@ -2937,22 +3332,118 @@ static void NGQQSkinChangeStyle(UIView *skin, SEL cmd, BOOL isDark, id item) {
     NGOrigQQSkinChangeStyle(skin, cmd, isDark, item);
     if (pthread_main_np()) {
         objc_setAssociatedObject(skin, &NGQQSkinDarkStyleAssocKey, @(isDark), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NGSystemTabBumpQQThemeRevision();
         if (!NGSystemTabIsCapturing()) {
             UITabBar *bar = NGFindQQBarForSkin(skin);
-            if (bar) NGQQScheduleBarUpdate(bar, YES);
+            if (bar) {
+                [NGSystemTabsBridge update:bar];
+                NGQQScheduleBarUpdate(bar, YES);
+            }
         }
     }
 }
 
 static void NGQQSkinNotifyRefresh(UIView *skin, SEL cmd) {
-    if (cmd == NSSelectorFromString(@"handleThemeChangeNotification")) {
+    BOOL isTheme = (cmd == NSSelectorFromString(@"handleThemeChangeNotification"));
+    if (isTheme && pthread_main_np()) {
+        objc_setAssociatedObject(skin, &NGQQSkinDarkStyleAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(skin, &NGQQSkinEffectDarkAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(skin, &NGQQSkinTitleDarkAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (isTheme) {
         if (NGOrigQQSkinNotifyTheme) NGOrigQQSkinNotifyTheme(skin, cmd);
     } else if (NGOrigQQSkinNotifyRefresh) {
         NGOrigQQSkinNotifyRefresh(skin, cmd);
     }
     if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        NGSystemTabBumpQQThemeRevision();
         UITabBar *bar = NGFindQQBarForSkin(skin);
-        if (bar) NGQQScheduleBarUpdate(bar, NO);
+        if (bar) {
+            [NGSystemTabsBridge update:bar];
+            NGScheduleQQThemeFollowUps(bar);
+        }
+    }
+}
+
+static void NGQQSkinTraitCollectionDidChange(UIView *skin, SEL cmd, UITraitCollection *prev) {
+    if (NGOrigQQSkinTraitDidChange) NGOrigQQSkinTraitDidChange(skin, cmd, prev);
+    if (!pthread_main_np() || !NG27TBIsEnabled() || NGSystemTabIsCapturing()) return;
+    BOOL appearanceChanged = NO;
+    if (@available(iOS 13.0, *)) {
+        appearanceChanged = [skin.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:prev];
+    } else {
+        appearanceChanged = (skin.traitCollection.userInterfaceStyle != prev.userInterfaceStyle);
+    }
+    if (appearanceChanged) {
+        NGSystemTabBumpQQThemeRevision();
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar) {
+            [NGSystemTabsBridge update:bar];
+            NGScheduleQQThemeFollowUps(bar);
+        }
+    }
+}
+
+static void NGQQSkinUpdateTitleColor(UIView *skin, SEL cmd, id button, BOOL isDarkTabBar) {
+    if (NGOrigQQSkinUpdateTitleColor) NGOrigQQSkinUpdateTitleColor(skin, cmd, button, isDarkTabBar);
+    if (pthread_main_np()) {
+        NSNumber *prev = objc_getAssociatedObject(skin, &NGQQSkinTitleDarkAssocKey);
+        objc_setAssociatedObject(skin, &NGQQSkinTitleDarkAssocKey, @(isDarkTabBar), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (prev == nil || prev.boolValue != isDarkTabBar) {
+            NGSystemTabBumpQQThemeRevision();
+            if (!NGSystemTabIsCapturing()) {
+                UITabBar *bar = NGFindQQBarForSkin(skin);
+                if (bar) NGQQScheduleBarUpdate(bar, YES);
+            }
+        }
+    }
+}
+
+static void NGQQSkinHandleBgEffect(UIView *skin, SEL cmd, BOOL isDark) {
+    if (NGOrigQQSkinHandleBgEffect) NGOrigQQSkinHandleBgEffect(skin, cmd, isDark);
+    if (pthread_main_np()) {
+        NSNumber *prev = objc_getAssociatedObject(skin, &NGQQSkinEffectDarkAssocKey);
+        objc_setAssociatedObject(skin, &NGQQSkinEffectDarkAssocKey, @(isDark), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (prev == nil || prev.boolValue != isDark) {
+            NGSystemTabBumpQQThemeRevision();
+            if (!NGSystemTabIsCapturing()) {
+                UITabBar *bar = NGFindQQBarForSkin(skin);
+                if (bar) NGQQScheduleBarUpdate(bar, YES);
+            }
+        }
+    }
+}
+
+static void NGQQSkinChangeTabStyle(UIView *skin, SEL cmd) {
+    if (NGOrigQQSkinChangeTabStyle) NGOrigQQSkinChangeTabStyle(skin, cmd);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        NGSystemTabBumpQQThemeRevision();
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar) {
+            [NGSystemTabsBridge update:bar];
+            NGScheduleQQThemeFollowUps(bar);
+        }
+    }
+}
+
+static void NGQQSkinUpdateBgNeedChange(UIView *skin, SEL cmd, BOOL need) {
+    if (NGOrigQQSkinUpdateBgNeedChange) NGOrigQQSkinUpdateBgNeedChange(skin, cmd, need);
+    if (need && pthread_main_np() && !NGSystemTabIsCapturing()) {
+        NGSystemTabBumpQQThemeRevision();
+        UITabBar *bar = NGFindQQBarForSkin(skin);
+        if (bar) NGQQScheduleBarUpdate(bar, YES);
+    }
+}
+
+static void NGQQToolBarHandleThemeChanged(UIView *root, SEL cmd, id note) {
+    if (NGOrigQQToolBarHandleTheme) NGOrigQQToolBarHandleTheme(root, cmd, note);
+    if (pthread_main_np() && !NGSystemTabIsCapturing()) {
+        NGSystemTabBumpQQThemeRevision();
+        UITabBar *bar = NGFindQQBarForView(root);
+        if (bar) {
+            [NGSystemTabsBridge update:bar];
+            NGScheduleQQThemeFollowUps(bar);
+        }
     }
 }
 
@@ -3427,10 +3918,38 @@ static void NGInstallQQHooks(void) {
         if (hidNoti) NGInstall(skinCls, hidNoti, (IMP)NGQQSkinNotifyHidden, (IMP *)&NGOrigQQSkinNotifyHidden, 3);
         SEL hidPriv = NSSelectorFromString(@"p_handleQQTabBarControllerHidden:");
         if (hidPriv) NGInstall(skinCls, hidPriv, (IMP)NGQQSkinNotifyHidden, (IMP *)&NGOrigQQSkinNotifyHiddenPrivate, 3);
+        NGInstall(skinCls, @selector(traitCollectionDidChange:), (IMP)NGQQSkinTraitCollectionDidChange, (IMP *)&NGOrigQQSkinTraitDidChange, 3);
+        SEL titleColSel = NSSelectorFromString(@"updateTitleColorWithButton:isDarkTabBar:");
+        if (titleColSel && !NGOrigQQSkinUpdateTitleColor) {
+            Method m = class_getInstanceMethod(skinCls, titleColSel);
+            if (m && method_getNumberOfArguments(m) == 4) {
+                char ret[8] = {0}, a0[16] = {0}, a1[16] = {0};
+                method_getReturnType(m, ret, sizeof(ret));
+                method_getArgumentType(m, 2, a0, sizeof(a0));
+                method_getArgumentType(m, 3, a1, sizeof(a1));
+                if (ret[0] == 'v' && a0[0] == '@' && strcmp(a1, @encode(BOOL)) == 0) {
+                    IMP orig = method_getImplementation(m);
+                    if (orig && orig != (IMP)NGQQSkinUpdateTitleColor) {
+                        NGOrigQQSkinUpdateTitleColor = (void (*)(UIView *, SEL, id, BOOL))orig;
+                        if (!class_addMethod(skinCls, titleColSel, (IMP)NGQQSkinUpdateTitleColor, method_getTypeEncoding(m))) {
+                            NGOrigQQSkinUpdateTitleColor = (void (*)(UIView *, SEL, id, BOOL))method_setImplementation(m, (IMP)NGQQSkinUpdateTitleColor);
+                        }
+                    }
+                }
+            }
+        }
+        SEL bgEffSel = NSSelectorFromString(@"handleBgEffectViewWhileChangeTabStyle:");
+        if (bgEffSel) NGInstallArg(skinCls, bgEffSel, (IMP)NGQQSkinHandleBgEffect, (IMP *)&NGOrigQQSkinHandleBgEffect, @encode(BOOL));
+        SEL chStyleSel = NSSelectorFromString(@"changeTabStyle");
+        if (chStyleSel) NGInstall(skinCls, chStyleSel, (IMP)NGQQSkinChangeTabStyle, (IMP *)&NGOrigQQSkinChangeTabStyle, 2);
+        SEL updBgSel = NSSelectorFromString(@"updateBackgroundViewNeedChangeStyle:");
+        if (updBgSel) NGInstallArg(skinCls, updBgSel, (IMP)NGQQSkinUpdateBgNeedChange, (IMP *)&NGOrigQQSkinUpdateBgNeedChange, @encode(BOOL));
     }
 
     Class rootCls = NGQQToolBarRootViewClass();
     if (rootCls) {
+        SEL themeChangedSel = NSSelectorFromString(@"handleQQThemeChangedNotification:");
+        if (themeChangedSel) NGInstall(rootCls, themeChangedSel, (IMP)NGQQToolBarHandleThemeChanged, (IMP *)&NGOrigQQToolBarHandleTheme, 3);
         SEL u1 = NSSelectorFromString(@"displayWithUnreadCount:");
         if (u1) NGInstallArg(rootCls, u1, (IMP)NGQQRootDisplayUnread, (IMP *)&NGOrigQQRootDisplayUnread, @encode(NSUInteger));
         SEL u2 = NSSelectorFromString(@"displayWithUnreadCount:traceInfo:");
@@ -4017,10 +4536,9 @@ static NSArray *NGSearchCircleEdgeImages(CGSize size, CGFloat scale, BOOL isDark
         activeIcon = [UIImage systemImageNamed:@"magnifyingglass" withConfiguration:symCfg];
     }
     UIColor *resolvedSelected = _selectedTint ?: UIColor.systemBlueColor;
-    if (!dark) {
-        resolvedSelected = [resolvedSelected resolvedColorWithTraitCollection:
-            [UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleLight]];
-    }
+    UIUserInterfaceStyle targetStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    resolvedSelected = [resolvedSelected resolvedColorWithTraitCollection:
+        [UITraitCollection traitCollectionWithUserInterfaceStyle:targetStyle]];
     UIColor *resolvedUnselected = dark
         ? [UIColor colorWithWhite:1.0 alpha:0.92]
         : [UIColor colorWithWhite:0.0 alpha:0.86];
@@ -4256,6 +4774,7 @@ static void NGInstallAll(void) {
     NGInstallArg(cls, @selector(setAlpha:), (IMP)NGAlpha, (IMP *)&NGOrigAlpha, @encode(CGFloat));
     NGInstallArg(cls, @selector(setTransform:), (IMP)NGTransform, (IMP *)&NGOrigTransform, @encode(CGAffineTransform));
     NGInstallArg(cls, @selector(setUserInteractionEnabled:), (IMP)NGUserInteraction, (IMP *)&NGOrigUserInteraction, @encode(BOOL));
+    NGInstall(cls, @selector(traitCollectionDidChange:), (IMP)NGTabBarTraitCollectionDidChange, (IMP *)&NGOrigTabBarTraitDidChange, 3);
     NGInstallSnapshotHooks(cls);
     NGInstallLayerHooks();
     NGInstallPortalHooks();

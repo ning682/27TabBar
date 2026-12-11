@@ -15,7 +15,7 @@ import tarfile
 from stage import ROOT, VENDOR, stage
 
 PKG = 'com.ning.27tabbar'
-VERSION = '0.6.8'
+VERSION = '0.6.9'
 MIN_IOS = '16.0'
 NAME = 'TheseusSystemTabs'
 PREFS_NAME = '27TabBarPrefs'
