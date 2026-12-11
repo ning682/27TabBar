@@ -20,7 +20,7 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.9'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.10'
     for file in [*ROOT.glob('tools/*.py'), *ROOT.glob('tests/*.py')]:
         ast.parse(file.read_text(), filename=str(file))
     host_src = (ROOT/'Sources/Host.m').read_text()
@@ -184,6 +184,9 @@ def check():
         assert 'ngHostedNoWeightJump' in tab
         assert 'showsSelectedIcon: ngUseHostPosition ? isSelected : (isSelected && !isDragging)' in tab
         assert 'performFixedViewportRender(' in renderer
+        fixed_render = section(renderer, '    private func performFixedViewportRender(', '    private func performRender(to drawable:')
+        assert 'let renderScale = ngCaptureScale\n' in fixed_render
+        assert 'currentRefractionQuality.renderScale' not in fixed_render
         assert 'encoder.setViewport(MTLViewport(' in renderer and 'encoder.setScissorRect(MTLScissorRect(' in renderer
         assert 'ngCachedFullSource' in renderer and 'ngCachedFullBlurred' in renderer and 'ngCachedFullItem' in renderer
         assert 'else if !ngIsReparenting {\n            renderer?.stopRendering()' in surface

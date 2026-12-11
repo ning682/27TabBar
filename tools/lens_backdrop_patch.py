@@ -1576,7 +1576,7 @@ def patch_theseus_renderer(s):
         guard fullPtW > 0, fullPtH > 0 else { return false }
 
         let captureRegion = calculateCaptureRegion(viewFrame: viewFrame, in: sourceView)
-        let renderScale = currentRefractionQuality.renderScale * ngCaptureScale
+        let renderScale = ngCaptureScale
         let pixelsPerPoint = metalLayer.contentsScale * renderScale
         let tintAmount = TheseusConfiguration.GlassRim.frostAmount(spectrum: TheseusSettings.shared.tintSpectrum, style: TheseusSettings.shared.effectiveGlassStyle)
         let glassRim = configuration.glassRim?.styled(TheseusSettings.shared.effectiveGlassStyle)
