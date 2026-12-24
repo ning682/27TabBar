@@ -692,21 +692,21 @@ final class LGTabBar: UIView {
                 (mainRect, mainRect.height * 0.5),
                 (searchInUnion, searchInUnion.height * 0.5),
             ]
-            if activeLight.amount <= 0.001, let sLight = mergedSearchLight, sLight.amount > 0.001 {
+            if let cur = activeLight, cur.amount > 0.001 {
                 activeLight = LGFingerLight(
+                    amount: cur.amount,
+                    fill: cur.fill,
+                    x: cur.x - Float(unionRect.minX),
+                    y: cur.y - Float(unionRect.minY),
+                    radius: cur.radius
+                )
+            } else if let sLight = mergedSearchLight, sLight.amount > 0.001 {
+                activeLight = LGFingerLight(
+                    amount: sLight.amount,
+                    fill: sLight.fill,
                     x: sLight.x + Float(sr.minX - unionRect.minX),
                     y: sLight.y + Float(sr.minY - unionRect.minY),
-                    radius: sLight.radius,
-                    amount: sLight.amount,
-                    fill: sLight.fill
-                )
-            } else if activeLight.amount > 0.001 {
-                activeLight = LGFingerLight(
-                    x: activeLight.x - Float(unionRect.minX),
-                    y: activeLight.y - Float(unionRect.minY),
-                    radius: activeLight.radius,
-                    amount: activeLight.amount,
-                    fill: activeLight.fill
+                    radius: sLight.radius
                 )
             }
         } else {
