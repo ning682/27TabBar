@@ -126,6 +126,11 @@ final class LGGlassSurface: UIView {
         let isDark: Bool
 
         if let shared = sharedBackdropSurface,
+           shared.cachedBackdrop == nil {
+            shared.renderFrame(forceCapture: true)
+        }
+
+        if let shared = sharedBackdropSurface,
            let sharedTex = shared.cachedBackdrop,
            !shared.lastCapturedWinRect.isEmpty {
             cachedBackdrop = sharedTex
@@ -223,6 +228,8 @@ final class LGGlassSurface: UIView {
             ? min(bounds.width, bounds.height) * 0.5
             : cornerRadiusValue
 
+        let effectiveOpacity: CGFloat = isLens ? (alpha * CGFloat(max(0.0, min(1.0, lensLift)))) : alpha
+
         let ok = bridge.encodeLiquidGlass(
             commandBuffer: cmd,
             device: ctx.device,
@@ -238,7 +245,7 @@ final class LGGlassSurface: UIView {
             stretchScale: stretchScale,
             shapeOffsetPt: shapeOffset,
             scale: scale,
-            opacity: alpha,
+            opacity: effectiveOpacity,
             isDark: isDark,
             isLens: isLens,
             lensLift: lensLift,

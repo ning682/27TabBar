@@ -481,7 +481,7 @@ final class LGTabBar: UIView {
             tintedItemViews[i].frame = r
         }
 
-        if !isHeld && !isLanding && items.indices.contains(selectedIndex) {
+        if !ngHostIsInteracting && items.indices.contains(selectedIndex) {
             xSpring.jump(centerX(for: selectedIndex))
         }
         // Only update frame geometry synchronously inside layoutSubviews; schedule Metal capture/draw asynchronously
@@ -522,7 +522,6 @@ final class LGTabBar: UIView {
         flex.press(at: pt, width: Float(bounds.width), height: Float(bounds.height),
                    reducedMotion: UIAccessibility.isReduceMotionEnabled)
 
-        lensSurface.isHidden = false
         ensureAnimating()
     }
 
@@ -743,10 +742,11 @@ final class LGTabBar: UIView {
         }
 
         let glassVal = lgClamp(lensGlassSpring.value)
-        if glassVal > 0.002 || isHeld {
-            lensSurface.isHidden = false
-            lensSurface.frame = box
+        if glassVal > 0.002 {
+            lensSurface.frame = bounds
+            lensSurface.mergeShapes = [(box, box.height * 0.5)]
             lensSurface.lensLift = glassVal
+            lensSurface.isHidden = false
             lensSurface.renderFrame(forceCapture: false)
         } else {
             lensSurface.isHidden = true

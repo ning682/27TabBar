@@ -204,7 +204,7 @@ final class LGTextureCapturer {
         guard !isCapturing, !regionInView.isEmpty, scale > 0 else { return texture }
         let texW = max(1, Int(ceil(regionInView.width * scale)))
         let texH = max(1, Int(ceil(regionInView.height * scale)))
-        guard texW <= 1024, texH <= 1024 else { return nil }
+        guard texW <= 2048, texH <= 2048 else { return nil }
         guard let tex = ensureTexture(device: device, width: texW, height: texH) else { return nil }
 
         isCapturing = true
