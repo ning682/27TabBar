@@ -12,10 +12,10 @@ import struct
 import subprocess
 import tarfile
 
-from stage import ROOT, VENDOR, stage
+ROOT = Path(__file__).resolve().parents[1]
 
 PKG = 'com.ning.27tabbar'
-VERSION = '0.7.0'
+VERSION = '0.8.0'
 MIN_IOS = '16.0'
 NAME = 'TheseusSystemTabs'
 PREFS_NAME = '27TabBarPrefs'
@@ -135,14 +135,12 @@ def make_deb(dylib, metal, prefs_bin, arch):
         loader_dir+'/27TabBar.plist': ((ROOT/'Prefs/entry.plist').read_bytes(), 0o644),
         sandy_dir+'/27TabBar_ReadConfig.plist': (make_libsandy_profile(roothide), 0o644),
     }
-    for notice in ('LICENSE', 'NOTICE'):
-        payload[base+'/'+BUNDLE+'/'+notice] = ((VENDOR/notice).read_bytes(), 0o644)
     size = (sum(len(data) for data, _ in payload.values()) + 1023) // 1024
     control = (f'Package: {PKG}\nName: 27TabBar\nVersion: {VERSION}\nArchitecture: {package_arch}\n'
                f'Depends: firmware (>= {MIN_IOS}), mobilesubstrate, preferenceloader, com.opa334.libsandy\nSection: Tweaks\n'
                'Conflicts: com.ning.theseussystemtabs\nReplaces: com.ning.theseussystemtabs\n'
                f'Maintainer: Ning\nAuthor: Ning\nInstalled-Size: {size}\n'
-               'Description: 为标准 UIKit 标签栏接入 1:1 @glass-hq/liquid-glass 光学液态玻璃与拖动透镜，支持常规/透明双材质、独立搜索与底栏自适应宽度。\n').encode()
+               'Description: 纯净 1:1 复刻 @glass-hq/liquid-glass 完整液态玻璃底栏（常规/透明双材质、物理弹簧透镜与水滴融合）。\n').encode()
     return ar_pack([('debian-binary', b'2.0\n'), ('control.tar.gz', tar_gz({'control': (control, 0o644)})),
                     ('data.tar.gz', tar_gz(payload))]), payload
 
@@ -168,7 +166,7 @@ def signed_macho(data, arch, install_name):
             seen.add('sign')
         p += length
     assert p == 32 + size and seen == {'ios16', 'id', 'sign'}, seen
-    assert b'NGSystemTabsBridge' in data and b'TheseusTabBar' in data
+    assert b'NGSystemTabsBridge' in data and b'LGTabBar' in data and b'LGRendererBridge' in data
 
 
 def signed_prefs_bundle(data, arch):
@@ -228,6 +226,8 @@ def verify_deb(path, expected, arch, install_name, directory):
                 run('codesign','--verify','--strict','--verbose=2',verified)
             if entry.name.endswith('.metallib'):
                 assert len(content) > 8192 and content.startswith(b'MTLB')
+                assert b'lgGlassFragment' in content and b'lgBlurPyramidFragment' in content
+                assert b'glassRenderFragment' not in content
     return {'package': path.name, 'architecture': 'iphoneos-'+arch, 'size': len(b),
             'sha256': hashlib.sha256(b).hexdigest(), 'minimum_ios': MIN_IOS, 'code_signature': 'strict'}
 
@@ -237,8 +237,6 @@ def build(arch, sdk):
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    staged = out/'swift'
-    stage(staged)
     target = f'{arch}-apple-ios{MIN_IOS}'
     prefix = '@loader_path/.jbroot/' if arch == 'arm64e' else '/var/jb/'
     install_name = prefix + DYNAMIC + '/' + NAME + '.dylib'
@@ -247,11 +245,11 @@ def build(arch, sdk):
         '-Wall', '-Wextra', '-Werror', '-c', ROOT/'Sources/Host.m', '-o', host)
     run(*SDK_TOOL, 'clang', '-target', target, '-isysroot', sdk, '-O2', '-fobjc-arc', '-fblocks',
         '-Wall', '-Wextra', '-Werror', '-c', ROOT/'Sources/TabBarRuntime.m', '-o', runtime_obj)
-    frameworks = [arg for n in ('UIKit','Foundation','Metal','MetalKit','QuartzCore','IOSurface','Accelerate','CoreGraphics') for arg in ('-framework',n)]
+    frameworks = [arg for n in ('UIKit','Foundation','Metal','QuartzCore','CoreGraphics') for arg in ('-framework',n)]
     run(*SDK_TOOL, 'swiftc', '-target', target, '-sdk', sdk, '-swift-version', '5', '-parse-as-library',
         '-O', '-whole-module-optimization', '-emit-library', '-module-name', NAME,
         '-module-cache-path', out/'ModuleCache', '-import-objc-header', ROOT/'Sources/Host.h',
-        *sorted(staged.glob('*.swift')), *sorted((ROOT/'Sources').glob('*.swift')), host, runtime_obj, *frameworks,
+        *sorted((ROOT/'Sources').glob('*.swift')), host, runtime_obj, *frameworks,
         '-Xlinker', '-install_name', '-Xlinker', install_name, '-o', dylib)
     prefs_obj, prefs_bin = out/'NG27TabBarPrefsController.o', out/PREFS_NAME
     run(*SDK_TOOL, 'clang', '-target', target, '-isysroot', sdk, '-O2', '-fPIC', '-fobjc-arc', '-fblocks',
@@ -259,14 +257,11 @@ def build(arch, sdk):
     run(*SDK_TOOL, 'clang', '-target', target, '-isysroot', sdk, '-bundle', '-Wl,-undefined,error',
         '-F', ROOT/'Prefs/Stubs', '-framework', 'Preferences', '-framework', 'Foundation', '-framework', 'UIKit',
         prefs_obj, '-o', prefs_bin)
-    shader = VENDOR/'Sources/Theseus/Shaders/TheseusShaders.metal'
     lg_shader = ROOT/'Sources/LiquidGlass.metal'
-    air, lg_air, metal = out/'Theseus.air', out/'LiquidGlass.air', out/'default.metallib'
-    run(*SDK_TOOL, 'metal', '-target', f'air64-apple-ios{MIN_IOS}', '-isysroot', sdk,
-        '-std=ios-metal2.4', '-O2', '-c', shader, '-o', air)
+    lg_air, metal = out/'LiquidGlass.air', out/'default.metallib'
     run(*SDK_TOOL, 'metal', '-target', f'air64-apple-ios{MIN_IOS}', '-isysroot', sdk,
         '-std=ios-metal2.4', '-O2', '-I', ROOT/'Sources', '-c', lg_shader, '-o', lg_air)
-    run(*SDK_TOOL, 'metallib', air, lg_air, '-o', metal)
+    run(*SDK_TOOL, 'metallib', lg_air, '-o', metal)
     run('codesign','--force','--sign','-','--timestamp=none',dylib)
     run('codesign','--force','--sign','-','--timestamp=none',prefs_bin)
     packed, expected = make_deb(dylib.read_bytes(), metal.read_bytes(), prefs_bin.read_bytes(), arch)
