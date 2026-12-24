@@ -16,8 +16,11 @@ final class LGGlassSurface: UIView {
 
     weak var excludedBar: UIView?
     var extraExcludedViews: [UIView] = []
-    var contentSourceView: UIView?
+    weak var contentSourceView: UIView?
     var onPresent: (() -> Void)?
+    var onToneChanged: ((Bool) -> Void)?
+    private(set) var detectedDarkness: Float = 0.0
+    private var lastReportedDark: Bool?
 
     // Surface optical parameters
     var isLens: Bool = false
@@ -111,29 +114,46 @@ final class LGGlassSurface: UIView {
             CATransaction.commit()
         }
 
-        let isDark = traitCollection.userInterfaceStyle == .dark
+        let systemDark = traitCollection.userInterfaceStyle == .dark
         let now = CACurrentMediaTime()
         let needCapture = forceCapture || cachedBackdrop == nil || (now - lastCaptureTime) >= (1.0 / 30.0)
 
         if needCapture {
             let winRect = convert(layerFrame, to: win)
             var excluded: [UIView] = [self]
-            if let sv = superview { excluded.append(sv) }
+            if !isLens, let sv = superview { excluded.append(sv) }
             if let bar = excludedBar { excluded.append(bar) }
             excluded.append(contentsOf: extraExcludedViews)
 
             let captureScale = min(scale, isLens ? scale : 1.5)
+            var sampledDarkness: Float = detectedDarkness
             if let tex = backdropCapturer.captureWindowBackdrop(
                 window: win,
                 regionInWindow: winRect,
                 scale: captureScale,
                 excluding: excluded,
                 device: ctx.device,
-                darkHint: isDark
+                darkHint: systemDark,
+                outDarkness: &sampledDarkness
             ) {
                 cachedBackdrop = tex
+                detectedDarkness = sampledDarkness
                 lastCaptureTime = now
             }
+        }
+
+        // Exact @glass-hq/liquid-glass auto appearance rule:
+        // When appearance == auto, untinted glass with shorter side <= 88pt adapts to backdrop brightness.
+        let shortSide = min(bounds.width, bounds.height)
+        let isDark: Bool
+        if Int(NG27TBAppearanceMode()) == LGAppearanceMode.auto.rawValue && shortSide <= 88.0 && glassTint == nil {
+            isDark = detectedDarkness > 0.5
+        } else {
+            isDark = systemDark
+        }
+        if !isLens && lastReportedDark != isDark {
+            lastReportedDark = isDark
+            onToneChanged?(isDark)
         }
 
         if isLens, let srcView = contentSourceView {

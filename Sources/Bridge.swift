@@ -21,8 +21,8 @@ private let ngIsWeChatHost: Bool = {
 }()
 
 private struct NGTabBarAdaptiveLayout {
-    static let barHeight: CGFloat = 63
-    static let searchGap: CGFloat = 12
+    static let barHeight: CGFloat = 62
+    static let searchGap: CGFloat = 8
     static let edgeMargin: CGFloat = 14
 
     static func compute(barWidth: CGFloat, mainCount: Int, hasSearch: Bool, adaptive: Bool, isRTL: Bool) -> (mainX: CGFloat, mainWidth: CGFloat, searchX: CGFloat?, searchSize: CGFloat) {
@@ -237,6 +237,7 @@ private struct TabData: Equatable {
     }
 
     private func teardownSearchButton() {
+        glass.ngSetMergedSearchRect(nil)
         if let search = searchButton {
             NGSystemTabTeardownSearchButton(search)
             searchButton = nil
@@ -1314,6 +1315,18 @@ private struct TabData: Equatable {
                 btn.alpha = glass.alpha
                 btn.isUserInteractionEnabled = glass.isUserInteractionEnabled
             }
+            // Strip legacy opaque backdrop on search button so LGGlassSurface GlassGroup draws the unified fused glass
+            btn.backgroundColor = .clear
+            for sub in btn.subviews where sub is UIVisualEffectView || NSStringFromClass(type(of: sub)).contains("Backdrop") {
+                sub.isHidden = true
+            }
+            let searchInGlass = CGRect(
+                x: sFrame.minX - frame.minX,
+                y: sFrame.minY - frame.minY,
+                width: sFrame.width,
+                height: sFrame.height
+            )
+            glass.ngSetMergedSearchRect(searchInGlass)
             CATransaction.commit()
         }
 

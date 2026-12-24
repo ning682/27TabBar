@@ -209,6 +209,8 @@ final class LGTabBar: UIView {
     private var hoveredIndex: Int = 0
     private var pendingDeferredIndex: Int?
     private var selectionPillForcedHidden = false
+    private var mergedSearchRect: CGRect?
+    private var autoDetectedDark: Bool?
 
     private var displayLink: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
@@ -237,8 +239,16 @@ final class LGTabBar: UIView {
         lensSurface.isLens = true
         lensSurface.cornerRadiusValue = -1
         lensSurface.contentSourceView = tintedRow
+        lensSurface.extraExcludedViews = [itemsRow, selectionPillView]
         lensSurface.isHidden = true
         addSubview(lensSurface)
+
+        backgroundGlassView.onToneChanged = { [weak self] dark in
+            guard let self else { return }
+            self.autoDetectedDark = dark
+            self.updateSelectionPillColor()
+            self.applyItemColors()
+        }
 
         updateSelectionPillColor()
     }
@@ -271,7 +281,14 @@ final class LGTabBar: UIView {
         let appRaw = Int(NG27TBAppearanceMode())
         if appRaw == LGAppearanceMode.light.rawValue { return false }
         if appRaw == LGAppearanceMode.dark.rawValue { return true }
+        if let autoDark = autoDetectedDark { return autoDark }
         return traitCollection.userInterfaceStyle == .dark
+    }
+
+    func ngSetMergedSearchRect(_ rectInSelf: CGRect?) {
+        if mergedSearchRect == rectInSelf { return }
+        mergedSearchRect = rectInSelf
+        updateLayoutFromPhysics()
     }
 
     private func updateSelectionPillColor() {
@@ -382,10 +399,16 @@ final class LGTabBar: UIView {
     }
 
     private func applyItemColors() {
+        let autoUnselected: UIColor = effectiveIsDark()
+            ? UIColor(white: 0.92, alpha: 0.92)
+            : UIColor(white: 0.08, alpha: 0.92)
+        let effectiveUnselected = (Int(NG27TBAppearanceMode()) == LGAppearanceMode.auto.rawValue && autoDetectedDark != nil)
+            ? autoUnselected
+            : unselectedTintColor
         for i in items.indices {
             guard itemViews.indices.contains(i), tintedItemViews.indices.contains(i) else { continue }
             let selected = (i == selectedIndex)
-            itemViews[i].configure(with: items[i], isSelected: selected, tint: selected ? selectedTintColor : unselectedTintColor)
+            itemViews[i].configure(with: items[i], isSelected: selected, tint: selected ? selectedTintColor : effectiveUnselected)
             tintedItemViews[i].configure(with: items[i], isSelected: true, tint: selectedTintColor)
         }
     }
@@ -602,9 +625,41 @@ final class LGTabBar: UIView {
     private func updateLayoutFromPhysics() {
         guard !bounds.isEmpty else { return }
 
-        // Apply Flex stretch & finger light to the main glass bar
-        backgroundGlassView.stretchScale = CGPoint(x: CGFloat(flex.scaleX.value), y: CGFloat(flex.scaleY.value))
-        backgroundGlassView.shapeOffset = CGPoint(x: CGFloat(flex.x.value), y: CGFloat(flex.y.value))
+        // Apply Flex stretch & finger light + GlassGroup (spacing=6) merge with standalone search button
+        if let sr = mergedSearchRect, !sr.isEmpty {
+            let unionRect = bounds.union(sr)
+            backgroundGlassView.frame = unionRect
+            let sx = CGFloat(flex.scaleX.value)
+            let sy = CGFloat(flex.scaleY.value)
+            let dx = CGFloat(flex.x.value)
+            let dy = CGFloat(flex.y.value)
+            let mainW = bounds.width * sx
+            let mainH = bounds.height * sy
+            let mainRect = CGRect(
+                x: (bounds.midX + dx - mainW * 0.5) - unionRect.minX,
+                y: (bounds.midY + dy - mainH * 0.5) - unionRect.minY,
+                width: mainW,
+                height: mainH
+            )
+            let searchInUnion = CGRect(
+                x: sr.minX - unionRect.minX,
+                y: sr.minY - unionRect.minY,
+                width: sr.width,
+                height: sr.height
+            )
+            backgroundGlassView.stretchScale = CGPoint(x: 1, y: 1)
+            backgroundGlassView.shapeOffset = .zero
+            backgroundGlassView.mergeSmoothing = 6.0
+            backgroundGlassView.mergeShapes = [
+                (mainRect, mainRect.height * 0.5),
+                (searchInUnion, searchInUnion.height * 0.5),
+            ]
+        } else {
+            backgroundGlassView.frame = bounds
+            backgroundGlassView.mergeShapes = []
+            backgroundGlassView.stretchScale = CGPoint(x: CGFloat(flex.scaleX.value), y: CGFloat(flex.scaleY.value))
+            backgroundGlassView.shapeOffset = CGPoint(x: CGFloat(flex.x.value), y: CGFloat(flex.y.value))
+        }
         backgroundGlassView.fingerLight = flex.light
         backgroundGlassView.renderFrame(forceCapture: false)
 

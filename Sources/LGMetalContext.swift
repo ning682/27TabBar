@@ -98,7 +98,8 @@ final class LGTextureCapturer {
         scale: CGFloat,
         excluding views: [UIView],
         device: MTLDevice,
-        darkHint: Bool
+        darkHint: Bool,
+        outDarkness: UnsafeMutablePointer<Float>? = nil
     ) -> MTLTexture? {
         guard !NGSystemTabIsCapturing(), !regionInWindow.isEmpty, scale > 0 else { return nil }
         let texW = max(1, Int(ceil(regionInWindow.width * scale)))
@@ -158,6 +159,29 @@ final class LGTextureCapturer {
                 bytesPerRow: bytesPerRow
             )
         }
+
+        if let darkPtr = outDarkness {
+            var lumaSum: Double = 0
+            var samples = 0
+            let stepX = max(1, texW / 4)
+            let stepY = max(1, texH / 4)
+            var y = stepY / 2
+            while y < texH {
+                var x = stepX / 2
+                while x < texW {
+                    let idx = (y * texW + x) * 4
+                    let b = Double(pixelBuffer[idx + 0]) / 255.0
+                    let g = Double(pixelBuffer[idx + 1]) / 255.0
+                    let r = Double(pixelBuffer[idx + 2]) / 255.0
+                    lumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    samples += 1
+                    x += stepX
+                }
+                y += stepY
+            }
+            let avgLuma = samples > 0 ? (lumaSum / Double(samples)) : 0.5
+            darkPtr.pointee = Float(1.0 - min(1.0, max(0.0, avgLuma)))
+        }
         return tex
     }
 
@@ -182,6 +206,14 @@ final class LGTextureCapturer {
             pixelBuffer.withUnsafeMutableBytes { memset($0.baseAddress!, 0, needed) }
         }
 
+        let prevAlpha = view.alpha
+        let prevHidden = view.isHidden
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        view.isHidden = false
+        view.alpha = 1.0
+        CATransaction.commit()
+
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
 
@@ -201,6 +233,12 @@ final class LGTextureCapturer {
                 view.layer.render(in: ctx)
             }
         }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        view.alpha = prevAlpha
+        view.isHidden = prevHidden
+        CATransaction.commit()
 
         pixelBuffer.withUnsafeBytes { raw in
             tex.replace(
