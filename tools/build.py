@@ -15,7 +15,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 
 PKG = 'com.ning.27tabbar'
-VERSION = '0.8.2'
+VERSION = '0.8.3'
 MIN_IOS = '16.0'
 NAME = 'TheseusSystemTabs'
 PREFS_NAME = '27TabBarPrefs'

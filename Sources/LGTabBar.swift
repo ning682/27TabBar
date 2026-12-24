@@ -210,10 +210,13 @@ final class LGTabBar: UIView {
     private var pendingDeferredIndex: Int?
     private var selectionPillForcedHidden = false
     private var mergedSearchRect: CGRect?
+    private var mergedSearchLight: LGFingerLight?
+    private weak var mergedSearchView: UIView?
     private var autoDetectedDark: Bool?
 
     private var displayLink: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
+    private var lastIdleRefresh: CFTimeInterval = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -238,6 +241,7 @@ final class LGTabBar: UIView {
 
         lensSurface.isLens = true
         lensSurface.cornerRadiusValue = -1
+        lensSurface.sharedBackdropSurface = backgroundGlassView
         lensSurface.contentSourceView = tintedRow
         lensSurface.extraExcludedViews = [itemsRow, selectionPillView]
         lensSurface.isHidden = true
@@ -265,6 +269,7 @@ final class LGTabBar: UIView {
         super.didMoveToWindow()
         if window != nil {
             invalidateBackground()
+            ensureAnimating()
         } else if !ngIsReparenting {
             stopDisplayLink()
         }
@@ -285,9 +290,21 @@ final class LGTabBar: UIView {
         return traitCollection.userInterfaceStyle == .dark
     }
 
-    func ngSetMergedSearchRect(_ rectInSelf: CGRect?) {
-        if mergedSearchRect == rectInSelf { return }
+    func ngSetMergedSearchRect(_ rectInSelf: CGRect?, light: LGFingerLight? = nil, searchView: UIView? = nil) {
+        if let sv = searchView, mergedSearchView !== sv {
+            mergedSearchView = sv
+            backgroundGlassView.extraExcludedViews = [sv]
+            lensSurface.extraExcludedViews = [itemsRow, selectionPillView, sv]
+        } else if rectInSelf == nil && mergedSearchView != nil {
+            mergedSearchView = nil
+            backgroundGlassView.extraExcludedViews = []
+            lensSurface.extraExcludedViews = [itemsRow, selectionPillView]
+        }
+        if mergedSearchRect == rectInSelf && mergedSearchLight?.amount == light?.amount && mergedSearchLight?.x == light?.x {
+            return
+        }
         mergedSearchRect = rectInSelf
+        mergedSearchLight = light
         updateLayoutFromPhysics()
     }
 
@@ -624,16 +641,21 @@ final class LGTabBar: UIView {
                          reducedMotion: UIAccessibility.isReduceMotionEnabled)
         }
 
-        updateLayoutFromPhysics()
-
         let stillMoving = xMoving || flexMoving || sMoving || gMoving || driftMoving || isHeld || isLanding || lensSizeSpring.target == 1.0
-        if !stillMoving {
-            stopDisplayLink()
+        if stillMoving {
+            displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            updateLayoutFromPhysics()
+        } else {
             if let deferred = pendingDeferredIndex {
                 pendingDeferredIndex = nil
                 _ = ngActivateNative?(deferred)
             }
             ngOnInteractionEnded?()
+            if now - lastIdleRefresh >= (1.0 / 15.0) {
+                lastIdleRefresh = now
+                displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 12, maximum: 20, preferred: 15)
+                updateLayoutFromPhysics()
+            }
         }
     }
 
@@ -641,6 +663,7 @@ final class LGTabBar: UIView {
         guard !bounds.isEmpty else { return }
 
         // Apply Flex stretch & finger light + GlassGroup (spacing=6) merge with standalone search button
+        var activeLight = flex.light
         if let sr = mergedSearchRect, !sr.isEmpty {
             let unionRect = bounds.union(sr)
             backgroundGlassView.frame = unionRect
@@ -669,13 +692,30 @@ final class LGTabBar: UIView {
                 (mainRect, mainRect.height * 0.5),
                 (searchInUnion, searchInUnion.height * 0.5),
             ]
+            if activeLight.amount <= 0.001, let sLight = mergedSearchLight, sLight.amount > 0.001 {
+                activeLight = LGFingerLight(
+                    x: sLight.x + Float(sr.minX - unionRect.minX),
+                    y: sLight.y + Float(sr.minY - unionRect.minY),
+                    radius: sLight.radius,
+                    amount: sLight.amount,
+                    fill: sLight.fill
+                )
+            } else if activeLight.amount > 0.001 {
+                activeLight = LGFingerLight(
+                    x: activeLight.x - Float(unionRect.minX),
+                    y: activeLight.y - Float(unionRect.minY),
+                    radius: activeLight.radius,
+                    amount: activeLight.amount,
+                    fill: activeLight.fill
+                )
+            }
         } else {
             backgroundGlassView.frame = bounds
             backgroundGlassView.mergeShapes = []
             backgroundGlassView.stretchScale = CGPoint(x: CGFloat(flex.scaleX.value), y: CGFloat(flex.scaleY.value))
             backgroundGlassView.shapeOffset = CGPoint(x: CGFloat(flex.x.value), y: CGFloat(flex.y.value))
         }
-        backgroundGlassView.fingerLight = flex.light
+        backgroundGlassView.fingerLight = activeLight
         backgroundGlassView.renderFrame(forceCapture: false)
 
         let tabW = items.indices.contains(max(0, selectedIndex)) ? slotRect(for: max(0, selectedIndex)).width : bounds.width
@@ -707,9 +747,189 @@ final class LGTabBar: UIView {
             lensSurface.isHidden = false
             lensSurface.frame = box
             lensSurface.lensLift = glassVal
-            lensSurface.renderFrame(forceCapture: true)
+            lensSurface.renderFrame(forceCapture: false)
         } else {
             lensSurface.isHidden = true
+        }
+    }
+}
+
+/// 1:1 @glass-hq/liquid-glass GlassButton for standalone Search button inside GlassGroup.
+@MainActor
+final class LGSearchGlassButton: UIView {
+    private let iconView = UIImageView()
+    private let badgeLabel = UILabel()
+    private let badgeDot = UIView()
+    private let flex = LGFlex()
+    private var displayLink: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval = 0
+    private var isPressedState = false
+
+    var onActivate: (() -> Void)?
+    var onFlexChanged: ((CGRect, LGFingerLight?) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        clipsToBounds = false
+
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        addSubview(iconView)
+
+        badgeLabel.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+        badgeLabel.textColor = .white
+        badgeLabel.textAlignment = .center
+        badgeLabel.backgroundColor = .systemRed
+        badgeLabel.clipsToBounds = true
+        badgeLabel.isHidden = true
+        badgeLabel.isUserInteractionEnabled = false
+        addSubview(badgeLabel)
+
+        badgeDot.backgroundColor = .systemRed
+        badgeDot.isHidden = true
+        badgeDot.isUserInteractionEnabled = false
+        addSubview(badgeDot)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    func configure(
+        icon: UIImage?,
+        selectedIcon: UIImage?,
+        accessibility: String?,
+        badge: String?,
+        badgeColor: UIColor?,
+        selectedTint: UIColor,
+        unselectedTint: UIColor,
+        isSelected: Bool,
+        isEnabled: Bool
+    ) {
+        let fallback = UIImage(systemName: "magnifyingglass")
+        let img = (isSelected ? (selectedIcon ?? icon) : icon) ?? fallback
+        iconView.image = img?.withRenderingMode(.alwaysTemplate)
+        iconView.tintColor = isSelected ? selectedTint : unselectedTint
+        accessibilityLabel = accessibility ?? "Search"
+        isUserInteractionEnabled = isEnabled
+        alpha = isEnabled ? 1.0 : 0.45
+
+        let bColor = badgeColor ?? .systemRed
+        if let b = badge, !b.isEmpty {
+            if b == "\u{200B}" || b == "•" {
+                badgeLabel.isHidden = true
+                badgeDot.isHidden = false
+                badgeDot.backgroundColor = bColor
+            } else {
+                badgeDot.isHidden = true
+                badgeLabel.isHidden = false
+                badgeLabel.text = b
+                badgeLabel.backgroundColor = bColor
+            }
+        } else {
+            badgeLabel.isHidden = true
+            badgeDot.isHidden = true
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let h = bounds.height
+        let iconSize = min(24.0, min(w, h) * 0.42)
+        iconView.frame = CGRect(x: (w - iconSize) * 0.5, y: (h - iconSize) * 0.5, width: iconSize, height: iconSize)
+        if !badgeDot.isHidden {
+            let dot: CGFloat = 8
+            badgeDot.frame = CGRect(x: iconView.frame.maxX - 2, y: iconView.frame.minY - 2, width: dot, height: dot)
+            badgeDot.layer.cornerRadius = dot * 0.5
+        } else if !badgeLabel.isHidden {
+            let tw = badgeLabel.intrinsicContentSize.width
+            let bw = max(16, tw + 8)
+            let bh: CGFloat = 16
+            badgeLabel.frame = CGRect(x: iconView.frame.maxX - 6, y: iconView.frame.minY - 4, width: bw, height: bh)
+            badgeLabel.layer.cornerRadius = bh * 0.5
+        }
+    }
+
+    func currentDeformedRect(restingFrame: CGRect) -> CGRect {
+        let w = restingFrame.width * CGFloat(flex.scaleX.value)
+        let h = restingFrame.height * CGFloat(flex.scaleY.value)
+        return CGRect(
+            x: restingFrame.midX + CGFloat(flex.x.value) - w * 0.5,
+            y: restingFrame.midY + CGFloat(flex.y.value) - h * 0.5,
+            width: w,
+            height: h
+        )
+    }
+
+    private func setPressedAppearance(_ pressed: Bool) {
+        if isPressedState == pressed { return }
+        isPressedState = pressed
+        UIView.animate(withDuration: pressed ? 0.1 : 0.4, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.iconView.alpha = pressed ? 0.6 : 1.0
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        let pt = touch.location(in: self)
+        setPressedAppearance(true)
+        flex.press(at: pt, width: Float(bounds.width), height: Float(bounds.height),
+                   reducedMotion: UIAccessibility.isReduceMotionEnabled)
+        ensureAnimating()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        let pt = touch.location(in: self)
+        flex.move(at: pt, reducedMotion: UIAccessibility.isReduceMotionEnabled)
+        ensureAnimating()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        setPressedAppearance(false)
+        flex.release()
+        ensureAnimating()
+        if let pt = touches.first?.location(in: self), bounds.insetBy(dx: -12, dy: -12).contains(pt) {
+            onActivate?()
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        setPressedAppearance(false)
+        flex.release()
+        ensureAnimating()
+    }
+
+    private func ensureAnimating() {
+        guard window != nil else { return }
+        if displayLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(stepFlex(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+            lastTimestamp = 0
+        }
+        displayLink?.isPaused = false
+    }
+
+    @objc private func stepFlex(_ link: CADisplayLink) {
+        let now = link.timestamp
+        let dt: Float = lastTimestamp > 0 ? Float(min(0.05, max(1.0 / 240.0, now - lastTimestamp))) : (1.0 / 60.0)
+        lastTimestamp = now
+
+        let moving = flex.step(dt)
+        let localRect = currentDeformedRect(restingFrame: CGRect(origin: .zero, size: bounds.size))
+        onFlexChanged?(localRect, flex.light)
+        if !moving {
+            displayLink?.isPaused = true
         }
     }
 }

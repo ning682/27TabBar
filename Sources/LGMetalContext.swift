@@ -148,8 +148,7 @@ final class LGTextureCapturer {
                 ctx.setFillColor(bg.cgColor)
                 ctx.fill(regionInWindow)
 
-                let layer = window.layer.presentation() ?? window.layer
-                layer.render(in: ctx)
+                window.layer.render(in: ctx)
             }
         }
         NGSystemTabCaptureEnd()

@@ -139,7 +139,7 @@ private struct TabData: Equatable {
     private var activationWork: DispatchWorkItem?
     var data: [TabData] = []
     var mainData: [TabData] = []
-    var searchButton: UIView?
+    var searchButton: LGSearchGlassButton?
     var searchNativeIndex: Int?
     var searchHostFrame: CGRect = .zero
     private var searchHostOffset: CGPoint = .zero
@@ -239,7 +239,9 @@ private struct TabData: Equatable {
     private func teardownSearchButton() {
         glass.ngSetMergedSearchRect(nil)
         if let search = searchButton {
-            NGSystemTabTeardownSearchButton(search)
+            search.onFlexChanged = nil
+            search.onActivate = nil
+            search.removeFromSuperview()
             searchButton = nil
         }
         searchNativeIndex = nil
@@ -253,7 +255,7 @@ private struct TabData: Equatable {
         }
     }
 
-    private func ensureSearchButtonMounted(in parent: UIView) -> UIView {
+    private func ensureSearchButtonMounted(in parent: UIView) -> LGSearchGlassButton {
         if let existing = searchButton {
             if existing.superview !== parent {
                 existing.removeFromSuperview()
@@ -265,10 +267,25 @@ private struct TabData: Equatable {
             }
             return existing
         }
-        let created = NGSystemTabCreateSearchButton { [weak self] in
+        let created = LGSearchGlassButton(frame: .zero)
+        created.onActivate = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let idx = self.searchNativeIndex else { return }
                 _ = self.activate(idx)
+            }
+        }
+        created.onFlexChanged = { [weak self, weak created] localRect, light in
+            MainActor.assumeIsolated {
+                guard let self, let btn = created else { return }
+                let sFrame = btn.frame
+                let gFrame = self.glass.frame
+                let searchInGlass = CGRect(
+                    x: (sFrame.minX - gFrame.minX) + localRect.minX,
+                    y: (sFrame.minY - gFrame.minY) + localRect.minY,
+                    width: localRect.width,
+                    height: localRect.height
+                )
+                self.glass.ngSetMergedSearchRect(searchInGlass, light: light, searchView: btn)
             }
         }
         searchButton = created
@@ -1288,21 +1305,16 @@ private struct TabData: Equatable {
         let searchSelected = (searchNativeIndex != nil && index == searchNativeIndex!)
         if let searchTab, let sFrame = searchFrame, !sFrame.isEmpty {
             let btn = ensureSearchButtonMounted(in: hostParent)
-            let isDark = ngEffectiveIsDark(for: bar)
-            NGSystemTabConfigureSearchButton(
-                btn,
-                searchTab.icon,
-                searchTab.selectedIcon,
-                searchTab.title,
-                searchTab.accessibility,
-                searchTab.badge,
-                searchTab.badgeColor,
-                selectedTint,
-                unselected,
-                searchSelected,
-                searchTab.enabled,
-                isDark,
-                effectiveStyle
+            btn.configure(
+                icon: searchTab.icon,
+                selectedIcon: searchTab.selectedIcon,
+                accessibility: searchTab.accessibility ?? searchTab.title,
+                badge: searchTab.badge,
+                badgeColor: searchTab.badgeColor,
+                selectedTint: selectedTint,
+                unselectedTint: unselected,
+                isSelected: searchSelected,
+                isEnabled: searchTab.enabled
             )
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -1315,18 +1327,14 @@ private struct TabData: Equatable {
                 btn.alpha = glass.alpha
                 btn.isUserInteractionEnabled = glass.isUserInteractionEnabled
             }
-            // Strip legacy opaque backdrop on search button so LGGlassSurface GlassGroup draws the unified fused glass
-            btn.backgroundColor = .clear
-            for sub in btn.subviews where sub is UIVisualEffectView || NSStringFromClass(type(of: sub)).contains("Backdrop") {
-                sub.isHidden = true
-            }
-            let searchInGlass = CGRect(
+            let baseInGlass = CGRect(
                 x: sFrame.minX - frame.minX,
                 y: sFrame.minY - frame.minY,
                 width: sFrame.width,
                 height: sFrame.height
             )
-            glass.ngSetMergedSearchRect(searchInGlass)
+            let deformed = btn.currentDeformedRect(restingFrame: baseInGlass)
+            glass.ngSetMergedSearchRect(deformed, light: nil, searchView: btn)
             CATransaction.commit()
         }
 

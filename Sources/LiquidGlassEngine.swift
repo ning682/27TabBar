@@ -124,12 +124,12 @@ struct LGRecipeBuilder {
         r[Int(LG_RING_WIDTH)] = 4.0
         r[Int(LG_RING_BLUR)] = 5.0
         r[Int(LG_RING_OFFSET)] = 8.0
-        r[Int(LG_RING_OPACITY)] = 0.06
+        r[Int(LG_RING_OPACITY)] = dark ? 0.06 : 0.08
         r[Int(LG_RING_MASK)] = 1.0
 
-        r[Int(LG_SHADOW_OPACITY)] = lerp(0.04, dark ? 0.6 : 0.4, large)
-        r[Int(LG_SHADOW_RADIUS)] = lerp(4.0, 24.0, large)
-        r[Int(LG_SHADOW_ALPHA)] = 0.3
+        r[Int(LG_SHADOW_OPACITY)] = dark ? lerp(0.04, 0.6, large) : lerp(0.18, 0.4, large)
+        r[Int(LG_SHADOW_RADIUS)] = dark ? lerp(4.0, 24.0, large) : lerp(12.0, 24.0, large)
+        r[Int(LG_SHADOW_ALPHA)] = dark ? 0.3 : 0.35
 
         r[Int(LG_RIM_SPREAD)] = dark ? (5.0 * pi) / 12.0 : (106.0 * pi) / 180.0
         r[Int(LG_HIGHLIGHT)] = 1.0
@@ -409,7 +409,9 @@ final class LGRendererBridge {
         glowRadiusPt: Float,
         mergeShapes: [(frame: CGRect, cornerRadius: CGFloat)],
         mergeSmoothingPt: CGFloat,
-        viewportRect: (x: Int, y: Int, width: Int, height: Int)?
+        viewportRect: (x: Int, y: Int, width: Int, height: Int)?,
+        backdropMapTransform: SIMD4<Float>? = nil,
+        backdropDensityPt: Float? = nil
     ) -> Bool {
         guard let mipBackdrop = buildBlurPyramid(
             from: originalSourceTexture,
@@ -471,10 +473,10 @@ final class LGRendererBridge {
         // in.unitUV (0..1) * viewW/viewH -> surface point coordinates (0..viewW, 0..viewH)
         u.fragmentTransform = SIMD4<Float>(viewW, viewH, 0.0, 0.0)
         // surface point coordinates -> backdrop UV (0..1)
-        u.mapTransform = SIMD4<Float>(1.0 / viewW, 1.0 / viewH, 0.0, 0.0)
+        u.mapTransform = backdropMapTransform ?? SIMD4<Float>(1.0 / viewW, 1.0 / viewH, 0.0, 0.0)
 
         // Backdrop density (texels per logical point)
-        let densityX = Float(mipBackdrop.width) / viewW
+        let densityX = backdropDensityPt ?? (Float(mipBackdrop.width) / viewW)
         u.density = max(0.5, densityX)
         u.pixel = 1.0 / safeScale
         u.melt = Float(max(0.0, mergeSmoothingPt))
