@@ -120,7 +120,7 @@ final class LGTextureCapturer {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
 
-        NGSystemTabBeginCapture()
+        NGSystemTabCaptureBegin()
         pixelBuffer.withUnsafeMutableBytes { raw in
             if let ctx = CGContext(
                 data: raw.baseAddress,
@@ -144,7 +144,7 @@ final class LGTextureCapturer {
                 layer.render(in: ctx)
             }
         }
-        NGSystemTabEndCapture()
+        NGSystemTabCaptureEnd()
 
         for (i, v) in views.enumerated() {
             v.isHidden = prevHidden[i]
