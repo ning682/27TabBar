@@ -17,11 +17,17 @@ static NSString *const NG27TBChanged = @"com.ning.27tabbar/changed";
 static NSString *const NG27TBEnabledKey = @"TabBarEnabled";
 static NSString *const NG27TBStandaloneSearchKey = @"TabBarStandaloneSearchEnabled";
 static NSString *const NG27TBAdaptiveWidthKey = @"TabBarAdaptiveWidthEnabled";
+static NSString *const NG27TBMaterialModeKey = @"TabBarMaterialMode";
+static NSString *const NG27TBAppearanceModeKey = @"TabBarAppearanceMode";
+static NSString *const NG27TBFingerGlowKey = @"TabBarFingerGlowEnabled";
 
 typedef struct {
     BOOL enabled;
     BOOL standaloneSearch;
     BOOL adaptiveWidth;
+    NSInteger materialMode;    // 0 = Regular, 1 = Clear
+    NSInteger appearanceMode;  // 0 = Auto, 1 = Light, 2 = Dark
+    BOOL fingerGlow;
 } NG27TBConfig;
 
 typedef NS_ENUM(NSInteger, NG27TBReadResult) {
@@ -31,7 +37,7 @@ typedef NS_ENUM(NSInteger, NG27TBReadResult) {
 };
 
 static inline NG27TBConfig NG27TBDefaultConfig(void) {
-    NG27TBConfig config = {YES, NO, NO};
+    NG27TBConfig config = {YES, NO, NO, 0, 0, YES};
     return config;
 }
 
@@ -49,6 +55,16 @@ static inline BOOL NG27TBDecodeBoolean(id value, BOOL *outValue) {
     return YES;
 }
 
+static inline BOOL NG27TBDecodeIntegerRange(id value, NSInteger minVal, NSInteger maxVal, NSInteger *outValue) {
+    if (![value isKindOfClass:NSNumber.class]) return NO;
+    double number = [value doubleValue];
+    if (!isfinite(number)) return NO;
+    NSInteger iv = (NSInteger)llround(number);
+    if ((double)iv != number || iv < minVal || iv > maxVal) return NO;
+    if (outValue) *outValue = iv;
+    return YES;
+}
+
 static inline BOOL NG27TBTrustedOwner(uid_t owner) {
     return owner == 0 || owner == 501 || owner == geteuid();
 }
@@ -60,14 +76,17 @@ static inline BOOL NG27TBDecodeSnapshotConfig(NSData *data, NG27TBConfig *outCon
     if (![envelope isKindOfClass:NSDictionary.class]) return NO;
     NSDictionary *dict = (NSDictionary *)envelope;
     NSUInteger count = dict.count;
-    if (count < 2 || count > 4) return NO;
+    if (count < 2 || count > 7) return NO;
     for (id key in dict) {
         if (![key isKindOfClass:NSString.class]) return NO;
         NSString *name = (NSString *)key;
         if (![name isEqualToString:@"Schema"] &&
             ![name isEqualToString:NG27TBEnabledKey] &&
             ![name isEqualToString:NG27TBStandaloneSearchKey] &&
-            ![name isEqualToString:NG27TBAdaptiveWidthKey]) {
+            ![name isEqualToString:NG27TBAdaptiveWidthKey] &&
+            ![name isEqualToString:NG27TBMaterialModeKey] &&
+            ![name isEqualToString:NG27TBAppearanceModeKey] &&
+            ![name isEqualToString:NG27TBFingerGlowKey]) {
             return NO;
         }
     }
@@ -81,6 +100,12 @@ static inline BOOL NG27TBDecodeSnapshotConfig(NSData *data, NG27TBConfig *outCon
     if (standalone && !NG27TBDecodeBoolean(standalone, &parsed.standaloneSearch)) return NO;
     id adaptive = dict[NG27TBAdaptiveWidthKey];
     if (adaptive && !NG27TBDecodeBoolean(adaptive, &parsed.adaptiveWidth)) return NO;
+    id material = dict[NG27TBMaterialModeKey];
+    if (material && !NG27TBDecodeIntegerRange(material, 0, 1, &parsed.materialMode)) return NO;
+    id appearance = dict[NG27TBAppearanceModeKey];
+    if (appearance && !NG27TBDecodeIntegerRange(appearance, 0, 2, &parsed.appearanceMode)) return NO;
+    id glow = dict[NG27TBFingerGlowKey];
+    if (glow && !NG27TBDecodeBoolean(glow, &parsed.fingerGlow)) return NO;
     if (outConfig) *outConfig = parsed;
     return YES;
 }
@@ -172,6 +197,9 @@ static inline BOOL NG27TBWriteSnapshotConfig(NG27TBConfig config, NSError **erro
         NG27TBEnabledKey: @(config.enabled),
         NG27TBStandaloneSearchKey: @(config.standaloneSearch),
         NG27TBAdaptiveWidthKey: @(config.adaptiveWidth),
+        NG27TBMaterialModeKey: @(config.materialMode),
+        NG27TBAppearanceModeKey: @(config.appearanceMode),
+        NG27TBFingerGlowKey: @(config.fingerGlow),
     };
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:payload
         format:NSPropertyListBinaryFormat_v1_0 options:0 error:error];

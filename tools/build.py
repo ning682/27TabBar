@@ -15,7 +15,7 @@ import tarfile
 from stage import ROOT, VENDOR, stage
 
 PKG = 'com.ning.27tabbar'
-VERSION = '0.6.10'
+VERSION = '0.7.0'
 MIN_IOS = '16.0'
 NAME = 'TheseusSystemTabs'
 PREFS_NAME = '27TabBarPrefs'
@@ -142,7 +142,7 @@ def make_deb(dylib, metal, prefs_bin, arch):
                f'Depends: firmware (>= {MIN_IOS}), mobilesubstrate, preferenceloader, com.opa334.libsandy\nSection: Tweaks\n'
                'Conflicts: com.ning.theseussystemtabs\nReplaces: com.ning.theseussystemtabs\n'
                f'Maintainer: Ning\nAuthor: Ning\nInstalled-Size: {size}\n'
-               'Description: 为标准 UIKit 标签栏接入 Theseus 浮动玻璃与拖动透镜，支持独立搜索与底栏自适应宽度。\n').encode()
+               'Description: 为标准 UIKit 标签栏接入 1:1 @glass-hq/liquid-glass 光学液态玻璃与拖动透镜，支持常规/透明双材质、独立搜索与底栏自适应宽度。\n').encode()
     return ar_pack([('debian-binary', b'2.0\n'), ('control.tar.gz', tar_gz({'control': (control, 0o644)})),
                     ('data.tar.gz', tar_gz(payload))]), payload
 
@@ -260,10 +260,13 @@ def build(arch, sdk):
         '-F', ROOT/'Prefs/Stubs', '-framework', 'Preferences', '-framework', 'Foundation', '-framework', 'UIKit',
         prefs_obj, '-o', prefs_bin)
     shader = VENDOR/'Sources/Theseus/Shaders/TheseusShaders.metal'
-    air, metal = out/'Theseus.air', out/'default.metallib'
+    lg_shader = ROOT/'Sources/LiquidGlass.metal'
+    air, lg_air, metal = out/'Theseus.air', out/'LiquidGlass.air', out/'default.metallib'
     run(*SDK_TOOL, 'metal', '-target', f'air64-apple-ios{MIN_IOS}', '-isysroot', sdk,
         '-std=ios-metal2.4', '-O2', '-c', shader, '-o', air)
-    run(*SDK_TOOL, 'metallib', air, '-o', metal)
+    run(*SDK_TOOL, 'metal', '-target', f'air64-apple-ios{MIN_IOS}', '-isysroot', sdk,
+        '-std=ios-metal2.4', '-O2', '-I', ROOT/'Sources', '-c', lg_shader, '-o', lg_air)
+    run(*SDK_TOOL, 'metallib', air, lg_air, '-o', metal)
     run('codesign','--force','--sign','-','--timestamp=none',dylib)
     run('codesign','--force','--sign','-','--timestamp=none',prefs_bin)
     packed, expected = make_deb(dylib.read_bytes(), metal.read_bytes(), prefs_bin.read_bytes(), arch)

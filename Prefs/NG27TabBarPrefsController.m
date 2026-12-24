@@ -6,6 +6,7 @@
 @end
 
 static BOOL NG27TBPrefsReadBool(NSString *key, BOOL fallback);
+static NSInteger NG27TBPrefsReadInt(NSString *key, NSInteger minVal, NSInteger maxVal, NSInteger fallback);
 static NG27TBConfig NG27TBPrefsCurrentConfig(void);
 static void NG27TBPrefsPublish(NG27TBConfig config);
 
@@ -20,6 +21,17 @@ static BOOL NG27TBPrefsReadBool(NSString *key, BOOL fallback) {
     return fallback;
 }
 
+static NSInteger NG27TBPrefsReadInt(NSString *key, NSInteger minVal, NSInteger maxVal, NSInteger fallback) {
+    if (!key.length) return fallback;
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)NG27TBDomain);
+    if (value) {
+        id obj = CFBridgingRelease(value);
+        NSInteger decoded = fallback;
+        if (NG27TBDecodeIntegerRange(obj, minVal, maxVal, &decoded)) return decoded;
+    }
+    return fallback;
+}
+
 static NG27TBConfig NG27TBPrefsCurrentConfig(void) {
     NG27TBConfig base = NG27TBDefaultConfig();
     NG27TBConfig snapshot = NG27TBDefaultConfig();
@@ -30,6 +42,9 @@ static NG27TBConfig NG27TBPrefsCurrentConfig(void) {
     current.enabled = NG27TBPrefsReadBool(NG27TBEnabledKey, base.enabled);
     current.standaloneSearch = NG27TBPrefsReadBool(NG27TBStandaloneSearchKey, base.standaloneSearch);
     current.adaptiveWidth = NG27TBPrefsReadBool(NG27TBAdaptiveWidthKey, base.adaptiveWidth);
+    current.materialMode = NG27TBPrefsReadInt(NG27TBMaterialModeKey, 0, 1, base.materialMode);
+    current.appearanceMode = NG27TBPrefsReadInt(NG27TBAppearanceModeKey, 0, 2, base.appearanceMode);
+    current.fingerGlow = NG27TBPrefsReadBool(NG27TBFingerGlowKey, base.fingerGlow);
     return current;
 }
 
@@ -69,23 +84,48 @@ static void NG27TBPrefsPublish(NG27TBConfig config) {
     if ([key isEqualToString:NG27TBEnabledKey]) return @(current.enabled);
     if ([key isEqualToString:NG27TBStandaloneSearchKey]) return @(current.standaloneSearch);
     if ([key isEqualToString:NG27TBAdaptiveWidthKey]) return @(current.adaptiveWidth);
+    if ([key isEqualToString:NG27TBMaterialModeKey]) return @(current.materialMode);
+    if ([key isEqualToString:NG27TBAppearanceModeKey]) return @(current.appearanceMode);
+    if ([key isEqualToString:NG27TBFingerGlowKey]) return @(current.fingerGlow);
     return [specifier propertyForKey:@"default"] ?: @NO;
 }
 
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
     if (!key.length || !value) return;
+
+    CFStringRef domain = (__bridge CFStringRef)NG27TBDomain;
+    NG27TBConfig current = NG27TBPrefsCurrentConfig();
+
+    if ([key isEqualToString:NG27TBMaterialModeKey]) {
+        NSInteger mode = 0;
+        if (!NG27TBDecodeIntegerRange(value, 0, 1, &mode)) return;
+        CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)@(mode), domain);
+        CFPreferencesAppSynchronize(domain);
+        current.materialMode = mode;
+        NG27TBPrefsPublish(current);
+        return;
+    }
+    if ([key isEqualToString:NG27TBAppearanceModeKey]) {
+        NSInteger mode = 0;
+        if (!NG27TBDecodeIntegerRange(value, 0, 2, &mode)) return;
+        CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)@(mode), domain);
+        CFPreferencesAppSynchronize(domain);
+        current.appearanceMode = mode;
+        NG27TBPrefsPublish(current);
+        return;
+    }
+
     BOOL boolValue = NO;
     if (!NG27TBDecodeBoolean(value, &boolValue)) return;
 
-    CFStringRef domain = (__bridge CFStringRef)NG27TBDomain;
     CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)@(boolValue), domain);
     CFPreferencesAppSynchronize(domain);
 
-    NG27TBConfig current = NG27TBPrefsCurrentConfig();
     if ([key isEqualToString:NG27TBEnabledKey]) current.enabled = boolValue;
     else if ([key isEqualToString:NG27TBStandaloneSearchKey]) current.standaloneSearch = boolValue;
     else if ([key isEqualToString:NG27TBAdaptiveWidthKey]) current.adaptiveWidth = boolValue;
+    else if ([key isEqualToString:NG27TBFingerGlowKey]) current.fingerGlow = boolValue;
     NG27TBPrefsPublish(current);
 }
 

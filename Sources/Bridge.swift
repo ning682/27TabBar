@@ -1542,6 +1542,9 @@ private struct TabData: Equatable {
                   !(view is TheseusTabBar) else { continue }
             if let bar = view as? UITabBar {
                 update(bar)
+                if let st = states.object(forKey: bar) {
+                    st.glass.invalidateBackground()
+                }
                 continue
             }
             guard depth < maxDepth else { continue }

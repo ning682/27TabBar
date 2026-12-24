@@ -1,6 +1,7 @@
 #pragma once
 #import <UIKit/UIKit.h>
 #import "TabBarRuntime.h"
+#import "LGShaderTypes.h"
 
 NS_ASSUME_NONNULL_BEGIN
 NSArray<UIView *> * _Nullable NGSystemTabControls(UITabBar *bar, NSInteger expectedCount);

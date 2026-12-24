@@ -17,6 +17,9 @@ static atomic_bool NG27TBHasResolvedConfig = ATOMIC_VAR_INIT(false);
 static atomic_bool NG27TBEnabled = ATOMIC_VAR_INIT(true);
 static atomic_bool NG27TBStandaloneSearch = ATOMIC_VAR_INIT(false);
 static atomic_bool NG27TBAdaptiveWidth = ATOMIC_VAR_INIT(false);
+static atomic_int NG27TBMaterial = ATOMIC_VAR_INIT(0);
+static atomic_int NG27TBAppearance = ATOMIC_VAR_INIT(0);
+static atomic_bool NG27TBFingerGlow = ATOMIC_VAR_INIT(true);
 static BOOL NG27TBNeedsCaptureReconcile;
 
 static void NG27TBRestoreOwnedUI(void);
@@ -51,6 +54,18 @@ BOOL NG27TBStandaloneSearchEnabled(void) {
 BOOL NG27TBAdaptiveWidthEnabled(void) {
     return NG27TBIsEnabled() &&
            atomic_load_explicit(&NG27TBAdaptiveWidth, memory_order_relaxed);
+}
+
+NSInteger NG27TBMaterialMode(void) {
+    return (NSInteger)atomic_load_explicit(&NG27TBMaterial, memory_order_relaxed);
+}
+
+NSInteger NG27TBAppearanceMode(void) {
+    return (NSInteger)atomic_load_explicit(&NG27TBAppearance, memory_order_relaxed);
+}
+
+BOOL NG27TBFingerGlowEnabled(void) {
+    return atomic_load_explicit(&NG27TBFingerGlow, memory_order_relaxed);
 }
 
 static NG27TBReadResult NG27TBLoadConfig(NG27TBConfig *outConfig) {
@@ -99,11 +114,17 @@ void NG27TBReloadPreferences(void) {
     BOOL previousEnabled = atomic_exchange(&NG27TBEnabled, config.enabled);
     BOOL previousSearch = atomic_exchange(&NG27TBStandaloneSearch, config.standaloneSearch);
     BOOL previousAdaptive = atomic_exchange(&NG27TBAdaptiveWidth, config.adaptiveWidth);
+    int previousMaterial = atomic_exchange(&NG27TBMaterial, (int)config.materialMode);
+    int previousAppearance = atomic_exchange(&NG27TBAppearance, (int)config.appearanceMode);
+    BOOL previousGlow = atomic_exchange(&NG27TBFingerGlow, config.fingerGlow);
     if (NGSystemTabIsCapturing()) { NG27TBDeferUntilCaptureEnds(); return; }
     NG27TBNeedsCaptureReconcile = NO;
     if (wasResolved && previousEnabled == config.enabled &&
         previousSearch == config.standaloneSearch &&
-        previousAdaptive == config.adaptiveWidth) return;
+        previousAdaptive == config.adaptiveWidth &&
+        previousMaterial == (int)config.materialMode &&
+        previousAppearance == (int)config.appearanceMode &&
+        previousGlow == config.fingerGlow) return;
     if (!config.enabled) { NG27TBRestoreOwnedUI(); return; }
     NG27TBInstallHostHooks();
     [NGSystemTabsBridge refreshVisible];
@@ -147,6 +168,9 @@ __attribute__((constructor)) static void NG27TBInitialize(void) {
             atomic_store(&NG27TBEnabled, config.enabled);
             atomic_store(&NG27TBStandaloneSearch, config.standaloneSearch);
             atomic_store(&NG27TBAdaptiveWidth, config.adaptiveWidth);
+            atomic_store(&NG27TBMaterial, (int)config.materialMode);
+            atomic_store(&NG27TBAppearance, (int)config.appearanceMode);
+            atomic_store(&NG27TBFingerGlow, config.fingerGlow);
         }
         if (NSThread.isMainThread) NG27TBInstallHostHooks();
         else dispatch_async(dispatch_get_main_queue(), ^{ NG27TBInstallHostHooks(); });

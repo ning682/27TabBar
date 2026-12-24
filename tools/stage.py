@@ -907,6 +907,128 @@ def opaque_selection_surface(s):
                    '        super.traitCollectionDidChange(previousTraitCollection)\n        if ngSolidSelection { ngUpdateSolidSelection(); return }\n        fallbackView?')
 
 
+def liquid_glass_metal_context(s):
+    s = replace(s,
+                '    private(set) var refractionCompositePipelineState: MTLRenderPipelineState!\n',
+                '''    private(set) var refractionCompositePipelineState: MTLRenderPipelineState!
+    private(set) var lgBlurPipelineState: MTLRenderPipelineState?
+    private(set) var lgGlassPipelineState: MTLRenderPipelineState?
+''')
+    s = replace(s,
+                '        refractionCompositePipelineState = try device.makeRenderPipelineState(descriptor: refractionPipelineDescriptor)\n    }',
+                '''        refractionCompositePipelineState = try device.makeRenderPipelineState(descriptor: refractionPipelineDescriptor)
+
+        if let lgVert = library.makeFunction(name: "lgVertexPassthrough"),
+           let lgBlurFrag = library.makeFunction(name: "lgBlurPyramidFragment"),
+           let lgGlassFrag = library.makeFunction(name: "lgGlassFragment") {
+            let lgBlurDesc = MTLRenderPipelineDescriptor()
+            lgBlurDesc.vertexFunction = lgVert
+            lgBlurDesc.fragmentFunction = lgBlurFrag
+            lgBlurDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            lgBlurPipelineState = try? device.makeRenderPipelineState(descriptor: lgBlurDesc)
+
+            let lgGlassDesc = MTLRenderPipelineDescriptor()
+            lgGlassDesc.vertexFunction = lgVert
+            lgGlassDesc.fragmentFunction = lgGlassFrag
+            lgGlassDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            lgGlassDesc.colorAttachments[0].isBlendingEnabled = true
+            lgGlassDesc.colorAttachments[0].rgbBlendOperation = .add
+            lgGlassDesc.colorAttachments[0].alphaBlendOperation = .add
+            lgGlassDesc.colorAttachments[0].sourceRGBBlendFactor = .one
+            lgGlassDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
+            lgGlassDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+            lgGlassDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            lgGlassPipelineState = try? device.makeRenderPipelineState(descriptor: lgGlassDesc)
+        }
+    }''')
+    return s
+
+
+def liquid_glass_renderer(s):
+    s = replace(s,
+                '    private let context: MetalContext\n',
+                '    private let context: MetalContext\n    private let lgBridge = LGRendererBridge()\n')
+    s = replace(s,
+                '''    private func encodeRefractionCompositePass(
+        commandBuffer: MTLCommandBuffer,
+        blurredTexture: MTLTexture,
+        originalSourceTexture: MTLTexture,
+        itemTexture: MTLTexture?,
+        frostTextures: FrostTextures?,
+        destinationTexture: MTLTexture,
+        viewSize: SIMD2<Float>,
+        viewportRect: (x: Int, y: Int, width: Int, height: Int)? = nil
+    ) {''',
+                '''    private func encodeRefractionCompositePass(
+        commandBuffer: MTLCommandBuffer,
+        blurredTexture: MTLTexture,
+        originalSourceTexture: MTLTexture,
+        itemTexture: MTLTexture?,
+        frostTextures: FrostTextures?,
+        destinationTexture: MTLTexture,
+        viewSize: SIMD2<Float>,
+        viewportRect: (x: Int, y: Int, width: Int, height: Int)? = nil
+    ) {
+        if let lgBlurPSO = context.lgBlurPipelineState,
+           let lgGlassPSO = context.lgGlassPipelineState {
+            let scale = metalLayer?.contentsScale ?? 1
+            let padding = drawPadding
+            let isDarkAppearance = hostView.map {
+                $0.traitCollection.userInterfaceStyle == .dark
+            } ?? configuration.theme.isDark
+            var tintR: CGFloat = 0, tintG: CGFloat = 0, tintB: CGFloat = 0, tintA: CGFloat = 0
+            configuration.theme.tintColor.getRed(&tintR, green: &tintG, blue: &tintB, alpha: &tintA)
+            tintA *= min(max(configuration.theme.tintOpacity, 0.0), 1.0)
+            if isTintDimmed {
+                let gray = 0.299 * tintR + 0.587 * tintG + 0.114 * tintB
+                tintR = gray; tintG = gray; tintB = gray
+            }
+            let isLens = (itemTexture != nil || configuration.nativeLens != nil)
+            let lensLift = Float(max(0.0, min(1.0, 1.0 - configuration.lensFill)))
+            let glow = configuration.flexGlow
+            let glowAmount = Float(glow?.spotAmount ?? 0)
+            let glowFill = Float(glow?.amount ?? 0)
+            let glowCenter = glow?.spotCenter ?? .zero
+            let glowRadius = Float((glow?.spotRadius ?? 1.0) * FlexGlow.spotWidth)
+            let mergeShapes = configuration.shape.mergedShapes.map { ($0.frame, $0.cornerRadius) }
+            if lgBridge.encodeLiquidGlass(
+                commandBuffer: commandBuffer,
+                device: context.device,
+                blurPipeline: lgBlurPSO,
+                glassPipeline: lgGlassPSO,
+                originalSourceTexture: originalSourceTexture,
+                itemTexture: itemTexture,
+                clearItemTexture: clearItemTexture,
+                destinationTexture: destinationTexture,
+                viewSizePx: viewSize,
+                paddingPt: CGPoint(x: padding.x + configuration.shape.widthInset,
+                                   y: padding.y + configuration.shape.heightInset),
+                cornerRadiusPt: shaderCornerRadius,
+                stretchScale: configuration.morph.scale,
+                shapeOffsetPt: configuration.shapeOffset,
+                scale: scale,
+                opacity: configuration.opacity,
+                isDark: isDarkAppearance,
+                isLens: isLens,
+                lensLift: lensLift,
+                tintRed: tintR,
+                tintGreen: tintG,
+                tintBlue: tintB,
+                tintAlpha: tintA,
+                glowAmount: glowAmount,
+                glowFill: glowFill,
+                glowCenterPt: glowCenter,
+                glowRadiusPt: glowRadius,
+                mergeShapes: mergeShapes,
+                mergeSmoothingPt: configuration.shape.mergeSmoothing,
+                viewportRect: viewportRect
+            ) {
+                return
+            }
+        }''')
+    return s
+
+
 def stage(dst):
     verify_vendor()
     def adapted_tab(s):
@@ -945,6 +1067,8 @@ def stage(dst):
             s = patches[p.name](s)
         staged[p.name] = s
     staged = lens_backdrop_patch.apply_lens_backdrop_patch(staged)
+    staged['MetalContext.swift'] = liquid_glass_metal_context(staged['MetalContext.swift'])
+    staged['TheseusRenderer.swift'] = liquid_glass_renderer(staged['TheseusRenderer.swift'])
     for name, s in sorted(staged.items()):
         (dst/name).write_text(s)
     if len(list(dst.glob('*.swift'))) != 33:

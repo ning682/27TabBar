@@ -20,7 +20,7 @@ from build import make_deb, PKG, VERSION, verify_tar_layout
 
 def check():
     verify_vendor()
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.6.10'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.7.0'
     for file in [*ROOT.glob('tools/*.py'), *ROOT.glob('tests/*.py')]:
         ast.parse(file.read_text(), filename=str(file))
     host_src = (ROOT/'Sources/Host.m').read_text()
@@ -59,11 +59,17 @@ def check():
     root_plist = plistlib.loads((ROOT/'Prefs/Resources/Root.plist').read_bytes())
     assert root_plist.get('title') == '27TabBar'
     spec_items = root_plist['items']
-    assert [i['cell'] for i in spec_items] == ['PSGroupCell', 'PSSwitchCell', 'PSSwitchCell', 'PSSwitchCell']
-    assert [(i['key'], i['default']) for i in spec_items[1:]] == [
+    assert [i['cell'] for i in spec_items] == [
+        'PSGroupCell', 'PSSwitchCell', 'PSSwitchCell', 'PSSwitchCell',
+        'PSGroupCell', 'PSSegmentCell', 'PSSegmentCell', 'PSSwitchCell',
+    ]
+    assert [(i['key'], i['default']) for i in spec_items if 'key' in i] == [
         ('TabBarEnabled', True),
         ('TabBarStandaloneSearchEnabled', False),
         ('TabBarAdaptiveWidthEnabled', False),
+        ('TabBarMaterialMode', 0),
+        ('TabBarAppearanceMode', 0),
+        ('TabBarFingerGlowEnabled', True),
     ]
     prefs_src = (ROOT/'Prefs/NG27TabBarPrefsController.m').read_text()
     assert ': PSListController' in prefs_src and 'valueForKey:@"_specifiers"' in prefs_src
@@ -96,7 +102,7 @@ def check():
         else:
             raise AssertionError('Missing upstream anchors accepted')
         changed = {p.name for p in a.glob('*.swift') if p.read_bytes() != next((ROOT/'Vendor/Theseus/Sources').rglob(p.name)).read_bytes()}
-        assert changed == {'TheseusTabBar.swift','TheseusRenderer.swift','TheseusView.swift','CaptureCompensation.swift','BackgroundCaptureDraw.swift','ViewLayerCapture.swift','VisualEffectFallback.swift','DisplayLinkDriver.swift','LensMorph.swift','TheseusTextureCache.swift'}
+        assert changed == {'TheseusTabBar.swift','TheseusRenderer.swift','TheseusView.swift','MetalContext.swift','CaptureCompensation.swift','BackgroundCaptureDraw.swift','ViewLayerCapture.swift','VisualEffectFallback.swift','DisplayLinkDriver.swift','LensMorph.swift','TheseusTextureCache.swift'}
         tab = (a/'TheseusTabBar.swift').read_text()
         renderer = (a/'TheseusRenderer.swift').read_text()
         surface = (a/'TheseusView.swift').read_text()
