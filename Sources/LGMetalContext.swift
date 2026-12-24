@@ -73,6 +73,7 @@ final class LGMetalContext {
 final class LGTextureCapturer {
     private var texture: MTLTexture?
     private var pixelBuffer: [UInt8] = []
+    private var isCapturing = false
 
     private func ensureTexture(device: MTLDevice, width: Int, height: Int) -> MTLTexture? {
         guard width > 0, height > 0 else { return nil }
@@ -101,11 +102,14 @@ final class LGTextureCapturer {
         darkHint: Bool,
         outDarkness: UnsafeMutablePointer<Float>? = nil
     ) -> MTLTexture? {
-        guard !NGSystemTabIsCapturing(), !regionInWindow.isEmpty, scale > 0 else { return nil }
+        guard !isCapturing, !NGSystemTabIsCapturing(), !regionInWindow.isEmpty, scale > 0 else { return texture }
         let texW = max(1, Int(ceil(regionInWindow.width * scale)))
         let texH = max(1, Int(ceil(regionInWindow.height * scale)))
         guard texW <= 2048, texH <= 2048 else { return nil }
         guard let tex = ensureTexture(device: device, width: texW, height: texH) else { return nil }
+
+        isCapturing = true
+        defer { isCapturing = false }
 
         let bytesPerRow = texW * 4
         let needed = bytesPerRow * texH
@@ -115,8 +119,11 @@ final class LGTextureCapturer {
             pixelBuffer.withUnsafeMutableBytes { memset($0.baseAddress!, 0, needed) }
         }
 
-        let prevHidden = views.map { $0.isHidden }
-        for v in views { v.isHidden = true }
+        let prevOpacities = views.map { $0.layer.opacity }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for v in views { v.layer.opacity = 0.0 }
+        CATransaction.commit()
 
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
@@ -147,9 +154,12 @@ final class LGTextureCapturer {
         }
         NGSystemTabCaptureEnd()
 
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         for (i, v) in views.enumerated() {
-            v.isHidden = prevHidden[i]
+            v.layer.opacity = prevOpacities[i]
         }
+        CATransaction.commit()
 
         pixelBuffer.withUnsafeBytes { raw in
             tex.replace(
@@ -192,11 +202,14 @@ final class LGTextureCapturer {
         scale: CGFloat,
         device: MTLDevice
     ) -> MTLTexture? {
-        guard !regionInView.isEmpty, scale > 0 else { return nil }
+        guard !isCapturing, !regionInView.isEmpty, scale > 0 else { return texture }
         let texW = max(1, Int(ceil(regionInView.width * scale)))
         let texH = max(1, Int(ceil(regionInView.height * scale)))
         guard texW <= 1024, texH <= 1024 else { return nil }
         guard let tex = ensureTexture(device: device, width: texW, height: texH) else { return nil }
+
+        isCapturing = true
+        defer { isCapturing = false }
 
         let bytesPerRow = texW * 4
         let needed = bytesPerRow * texH
@@ -206,12 +219,10 @@ final class LGTextureCapturer {
             pixelBuffer.withUnsafeMutableBytes { memset($0.baseAddress!, 0, needed) }
         }
 
-        let prevAlpha = view.alpha
-        let prevHidden = view.isHidden
+        let prevOpacity = view.layer.opacity
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        view.isHidden = false
-        view.alpha = 1.0
+        view.layer.opacity = 1.0
         CATransaction.commit()
 
         let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -236,8 +247,7 @@ final class LGTextureCapturer {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        view.alpha = prevAlpha
-        view.isHidden = prevHidden
+        view.layer.opacity = prevOpacity
         CATransaction.commit()
 
         pixelBuffer.withUnsafeBytes { raw in

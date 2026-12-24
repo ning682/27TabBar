@@ -11,7 +11,7 @@ from build import PKG, VERSION
 
 
 def check():
-    assert PKG == 'com.ning.27tabbar' and VERSION == '0.8.1'
+    assert PKG == 'com.ning.27tabbar' and VERSION == '0.8.2'
     # Verify legacy Theseus vendor is completely removed
     assert not (ROOT / 'Vendor').exists(), 'Legacy Vendor/Theseus must be completely removed'
 

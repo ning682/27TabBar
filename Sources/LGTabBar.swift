@@ -467,8 +467,23 @@ final class LGTabBar: UIView {
         if !isHeld && !isLanding && items.indices.contains(selectedIndex) {
             xSpring.jump(centerX(for: selectedIndex))
         }
-        updateLayoutFromPhysics()
-        backgroundGlassView.renderFrame(forceCapture: false)
+        // Only update frame geometry synchronously inside layoutSubviews; schedule Metal capture/draw asynchronously
+        // so CALayer.render(in:) never re-enters layoutSubviews().
+        let tabW = items.indices.contains(max(0, selectedIndex)) ? slotRect(for: max(0, selectedIndex)).width : bounds.width
+        let restW = Float(tabW)
+        let restH = Float(max(20, bounds.height - 2 * insetPt))
+        let box = CGRect(x: CGFloat(xSpring.value) - CGFloat(restW) * 0.5,
+                         y: bounds.midY - CGFloat(restH) * 0.5,
+                         width: max(1, CGFloat(restW)),
+                         height: max(1, CGFloat(restH)))
+        if !ngHostIsInteracting {
+            selectionPillView.frame = box
+            selectionPillView.layer.cornerRadius = box.height * 0.5
+            updateStaticSelectionVisibility()
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.updateLayoutFromPhysics()
+        }
     }
 
     // MARK: - Touch Handling (1:1 tabs.ts)
